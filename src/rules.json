@@ -1,0 +1,58 @@
+{
+  "collections": {
+    "attempts": {
+      "create": { "by": "signed-in", "in": "@key:faheem-class" },
+      "update": [
+        { "by": "admins", "fields": ["status", "teacherNote", "reviewedAt"] }
+      ]
+    },
+    "texts_easy": {
+      "create": { "by": "owner" },
+      "update": [
+        { "by": "owner", "fields": ["title", "text", "level", "levelName", "topic", "tip", "words", "active"] }
+      ],
+      "delete": [{ "by": "owner" }],
+      "bounds": { "words": { "min": 1, "max": 11 } },
+      "history": true
+    },
+    "texts_medium": {
+      "create": { "by": "owner" },
+      "update": [
+        { "by": "owner", "fields": ["title", "text", "level", "levelName", "topic", "tip", "words", "active"] }
+      ],
+      "delete": [{ "by": "owner" }],
+      "bounds": { "words": { "min": 12, "max": 20 } },
+      "history": true
+    },
+    "texts_hard": {
+      "create": { "by": "owner" },
+      "update": [
+        { "by": "owner", "fields": ["title", "text", "level", "levelName", "topic", "tip", "words", "active"] }
+      ],
+      "delete": [{ "by": "owner" }],
+      "bounds": { "words": { "min": 21, "max": 30 } },
+      "history": true
+    },
+    "assignments": {
+      "create": { "by": "owner" },
+      "update": [
+        { "by": "owner", "fields": ["note"] }
+      ],
+      "delete": [{ "by": "owner" }]
+    },
+    "students": {
+      "create": { "by": "owner" },
+      "update": [
+        { "by": "owner", "fields": ["name", "grade", "level", "levelName", "note", "active", "code", "phone", "handle", "accountId"] }
+      ],
+      "delete": [{ "by": "owner" }]
+    },
+    "enrollments": {
+      "create": { "by": "signed-in", "in": "@key:faheem-class" },
+      "update": [
+        { "by": ["owner", "creator"], "fields": ["status", "rosterId", "approvedAt", "code", "studentId", "studentName", "studentGrade", "studentAccount", "phone", "requestedAt", "at", "linkedBy", "verifiedAt"] }
+      ],
+      "delete": [{ "by": ["owner", "creator"] }]
+    }
+  }
+}

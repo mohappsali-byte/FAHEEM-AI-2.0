@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+people/
+files/
+data/*
+!data/texts_easy.json
+!data/texts_medium.json
+!data/texts_hard.json
+*.zip
+*.mp3
+*.wav
