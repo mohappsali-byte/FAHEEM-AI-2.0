@@ -26,9 +26,7 @@ const PROJECT_ID = import.meta.env.VITE_PROJECT_ID
 // when the server never finished answering.
 // The account's per-file upload cap in MB, stamped at publish (default 25).
 function uploadMaxMb() {
-  const env = (typeof import.meta !== 'undefined' && import.meta.env) || {}
-  const n = Number(env.VITE_WHACKA_UPLOAD_MAX_MB)
-  return Number.isFinite(n) && n > 0 ? n : 25
+  return 25
 }
 const AUDIO_TIMEOUTS = {
   transcribe: 180_000,
@@ -232,38 +230,16 @@ function rampVolume(el, target, ms) {
 // bucket. Manifest loaded once on first access, then cached in memory.
 // ─────────────────────────────────────────────
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || ''
+const SUPABASE_URL = ''
 const AMBIENT_BUCKET = 'app-ambient'
 const AMBIENT_PREFIX = 'ambient-library/'
-const AMBIENT_MANIFEST_URL = SUPABASE_URL
-  ? `${SUPABASE_URL}/storage/v1/object/public/${AMBIENT_BUCKET}/${AMBIENT_PREFIX}manifest.json`
-  : null
+const AMBIENT_MANIFEST_URL = null
 
 let ambientManifestCache = null
 let ambientManifestPromise = null
 
 async function loadAmbientManifest() {
-  if (ambientManifestCache) return ambientManifestCache
-  if (ambientManifestPromise) return ambientManifestPromise
-  if (!AMBIENT_MANIFEST_URL) {
-    throw new Error('Ambient library unavailable (VITE_SUPABASE_URL not set)')
-  }
-  ambientManifestPromise = (async () => {
-    const res = await sdkFetch(AMBIENT_MANIFEST_URL, {}, { timeoutMs: 30_000, route: 'ambient-manifest' })
-    if (!res.ok) throw new Error(`Ambient manifest fetch failed (${res.status})`)
-    const manifest = await res.json()
-    for (const t of manifest.tracks || []) {
-      t.url = `${SUPABASE_URL}/storage/v1/object/public/${AMBIENT_BUCKET}/${AMBIENT_PREFIX}${t.filename}`
-    }
-    ambientManifestCache = manifest
-    return manifest
-  })()
-  try {
-    return await ambientManifestPromise
-  } catch (err) {
-    ambientManifestPromise = null
-    throw err
-  }
+  throw new Error('Ambient library unavailable in standalone mode')
 }
 
 // ─────────────────────────────────────────────
@@ -326,33 +302,13 @@ function quranAyahUrl(surah, ayah, reciterId) {
 // ─────────────────────────────────────────────
 
 const ADHAN_PREFIX = 'adhan-library/'
-const ADHAN_MANIFEST_URL = SUPABASE_URL
-  ? `${SUPABASE_URL}/storage/v1/object/public/${AMBIENT_BUCKET}/${ADHAN_PREFIX}manifest.json`
-  : null
+const ADHAN_MANIFEST_URL = null
 
 let adhanManifestCache = null
 let adhanManifestPromise = null
 
 async function loadAdhanManifest() {
-  if (adhanManifestCache) return adhanManifestCache
-  if (adhanManifestPromise) return adhanManifestPromise
-  if (!ADHAN_MANIFEST_URL) throw new Error('Adhan library unavailable (VITE_SUPABASE_URL not set)')
-  adhanManifestPromise = (async () => {
-    const res = await sdkFetch(ADHAN_MANIFEST_URL, {}, { timeoutMs: 30_000, route: 'adhan-manifest' })
-    if (!res.ok) throw new Error(`Adhan manifest fetch failed (${res.status})`)
-    const manifest = await res.json()
-    for (const t of manifest.adhans || []) {
-      t.url = `${SUPABASE_URL}/storage/v1/object/public/${AMBIENT_BUCKET}/${ADHAN_PREFIX}${t.filename}`
-    }
-    adhanManifestCache = manifest
-    return manifest
-  })()
-  try {
-    return await adhanManifestPromise
-  } catch (err) {
-    adhanManifestPromise = null
-    throw err
-  }
+  throw new Error('Adhan library unavailable in standalone mode')
 }
 
 // ─────────────────────────────────────────────

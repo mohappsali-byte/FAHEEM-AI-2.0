@@ -19,9 +19,7 @@ import { showWriteLimitNotice } from './_write-notice'
 
 // The account's per-file upload cap in MB, stamped at publish (default 25).
 function uploadMaxMb() {
-  const env = (typeof import.meta !== 'undefined' && import.meta.env) || {}
-  const n = Number(env.VITE_WHACKA_UPLOAD_MAX_MB)
-  return Number.isFinite(n) && n > 0 ? n : 25
+  return 25
 }
 import { showIntegrationNotice } from './_integration-notice'
 import { sdkFetch } from './_fetch'

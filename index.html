@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" translate="no">
+<html lang="ar" dir="rtl" translate="no">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
@@ -60,23 +60,9 @@
     // kill the module graph before any in-module listeners are registered.
     ;(function() {
       var seen = new Set()
-      window.__whackaErrors = window.__whackaErrors || []
-      // Vite HMR transport noise (C8): the preview proxy never forwards the HMR
-      // websocket, so the injected vite client fails to connect on EVERY load
-      // and console.errors about it. Pure environment noise — never an app
-      // error. Mirror of PREVIEW_NOISE_RE in src/lib/preview/noise-filter.ts
-      // (the chat route filters server-side with the same list); keep the two
-      // literals identical — scripts/_test-preview-noise-filter.ts pins them.
-      // Anchored to the "[vite] " prefix so an app's own websocket errors are
-      // never swallowed.
       var NOISE_RE = /^\[vite\] (?:failed to connect to websocket|server connection lost|direct websocket connection fallback)/i
       function report(msg, source) {
         if (!msg) return
-        // Drop non-actionable noise before it costs a round-trip or a seen-slot:
-        // the opaque cross-origin "Script error." (browser redacts all detail)
-        // and library INFO:/DEBUG:/LOG: console lines (e.g. TFLite XNNPACK, routed
-        // to console.error by Emscripten). Mirrors the server-side guard in
-        // app-health.ts so old + new apps stay consistent.
         var _m = String(msg).trim()
         if (/^script error\.?$/i.test(_m) || /^(INFO|DEBUG|LOG):/i.test(_m)) return
         if (NOISE_RE.test(_m)) return
@@ -86,14 +72,6 @@
         try {
           window.parent.postMessage({ type: 'preview-error', error: { message: msg, source: source } }, '*')
         } catch(e) {}
-        // Buffer for the published-app server reporter (_client-report.js), which
-        // loads as a module afterwards and drains this; also forward live if it's
-        // already installed. Caught here even if it happened before module load.
-        try {
-          window.__whackaErrors.push({ message: msg, source: source })
-          if (window.__whackaErrors.length > 50) window.__whackaErrors.shift()
-        } catch(e) {}
-        try { if (window.__whackaReportToServer) window.__whackaReportToServer(msg, source) } catch(e) {}
       }
       window.__previewReport = report
 
@@ -174,32 +152,6 @@
         if (!isVite && /^\[\w+\]/.test(msg)) return
         report(msg, 'console.error')
       }
-    })()
-    </script>
-    <script>
-    // ── Google sign-in return — consumed BEFORE any module evaluates ──
-    // /auth/app-callback lands here with #wk_code=<one-time>&wk_to=<page>
-    // (or ?wk_auth_error=1#wk_to=<page> when the sign-in failed). The app's
-    // own modules evaluate before main.jsx's handler, and some normalise the
-    // address at module scope (a hand-rolled route restore, a stray-hash
-    // sanitiser) — that used to erase the one-time code (visitor comes back
-    // signed OUT → asked to sign in again → loop) or the page. So the shell
-    // consumes the fragment first, where nothing can run before it: stash the
-    // pair on window.__wkOAuth and put the page back in the address bar.
-    // main.jsx exchanges the code from the stash. Shape rule = safeReturnPath
-    // in src/lib/_oauth-return.js (root-anchored "/?…" / "/#…", ≤512, no C0).
-    ;(function() {
-      try {
-        var h = location.hash || ''
-        if (!/(^#|&)wk_(code|to)=/.test(h)) return
-        var p = new URLSearchParams(h.slice(1))
-        var code = p.get('wk_code') || null
-        var to = p.get('wk_to')
-        var ok = typeof to === 'string' && to.length <= 512 && to.charAt(0) === '/'
-          && (to.charAt(1) === '?' || to.charAt(1) === '#') && !/[\u0000-\u001f\u007f]/.test(to)
-        window.__wkOAuth = { code: code, to: ok ? to : null }
-        history.replaceState(null, '', ok ? to : location.pathname + location.search)
-      } catch (e) { /* main.jsx falls back to reading the fragment itself */ }
     })()
     </script>
     <script type="module" src="/src/main.jsx"></script>

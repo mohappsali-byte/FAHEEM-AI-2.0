@@ -1,5 +1,7 @@
 node_modules/
 dist/
+.venv/
+.vite/
 .env
 .env.*
 !.env.example
@@ -12,3 +14,12 @@ data/*
 *.zip
 *.mp3
 *.wav
+*.log
+data/*.db
+data/*.db-wal
+data/*.db-shm
+DRAFT_firestore.rules
+coverage/
+test-results/
+playwright-report/
+

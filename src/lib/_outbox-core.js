@@ -112,8 +112,8 @@ export function createOutbox({
   jitterMs = RL_JITTER_MS,
   lockTtlMs = LOCK_TTL_MS,
   flushRunTimeoutMs = FLUSH_RUN_TIMEOUT_MS,
-  storageKey = '__whacka_outbox_v1',
-  lockKey = '__whacka_outbox_lock',
+  storageKey = '__faheem_outbox_v1',
+  lockKey = '__faheem_outbox_lock',
 } = {}) {
   if (!writes || typeof writes.upsert !== 'function') throw new Error('createOutbox requires { writes }')
   if (typeof getUserId !== 'function') throw new Error('createOutbox requires { getUserId }')

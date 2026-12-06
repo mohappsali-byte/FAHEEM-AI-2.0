@@ -1,206 +1,521 @@
 /**
- * Auth helper — Whacka ID authentication for generated apps.
- * One account across all Whacka apps. auth.signIn() opens a
- * platform-provided modal that handles sign-up, sign-in, and
- * password recovery.
+ * Authentication helper for FAHEEM AI.
+ * - Teachers authenticate exclusively via unique server-verified Teacher Access Codes
+ *   backed by HttpOnly, server-signed cookies (`faheem_teacher_session`) + in-memory Bearer token.
+ * - Students authenticate with username/handle + 6-digit PIN verified on Express
+ *   via HttpOnly, server-signed cookies.
  */
 
 import { showAuthModal } from './auth-modal'
-import { clearSupabaseToken } from './_supabase-token'
-import { storeGet, storeRemove } from './_session-store'
-import { sweepExpiredSession, onSessionExpired } from './_session-expiry'
+import {
+  setMemoryIdentity,
+  purgeSensitiveSessionStorage,
+} from './_session-store'
 import { clearIdentityCaches } from './_identity-cache'
-import { reauthRealtimeClients } from './_realtime-options'
 import { noteIdentityChange } from './_identity-change'
+import { getAuthHeaders, getTeacherAuthHeaders, getStudentAuthHeaders } from './_headers'
+import { onSessionExpired } from './_session-expiry'
+import {
+  signOutFirebase,
+  cancelBackgroundReconcile,
+  firebaseAuth,
+} from './firebase'
 
-const TOKEN_KEY = '__whacka_auth_token'
-const USER_KEY = '__whacka_auth_user'
+const API_BASE = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE) || ''
+const TEACHER_EXPIRED_KEY = '__faheem_teacher_expired'
 
 const listeners = new Set()
 let currentUser = null
+let authReady = false
+let initPromise = null
+let authEpoch = 0
+let signingOut = false
+let signOutPromise = null
 
-function getStoredToken() {
-  return storeGet(TOKEN_KEY)
+purgeSensitiveSessionStorage()
+
+function updateMemoryUser(user) {
+  currentUser = user || null
+  setMemoryIdentity(currentUser)
 }
 
-function getStoredUser() {
+function clearSessionState({ keepTeacherExpiredFlag = false } = {}) {
+  updateMemoryUser(null)
+  purgeSensitiveSessionStorage()
   try {
-    const raw = storeGet(USER_KEY)
-    return raw ? JSON.parse(raw) : null
-  } catch { return null }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('__faheem_sess_token')
+      sessionStorage.removeItem('__faheem_teacher_preview')
+      if (!keepTeacherExpiredFlag) {
+        sessionStorage.removeItem(TEACHER_EXPIRED_KEY)
+      }
+    }
+  } catch { /* ignore */ }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('faheem_teacher_custom_name')
+    }
+  } catch { /* ignore */ }
 }
 
 function notifyListeners(user) {
-  for (const fn of listeners) {
-    try { fn(user) } catch (err) { console.error('[auth] Listener error:', err) }
+  for (const fn of [...listeners]) {
+    try {
+      fn(user)
+    } catch (err) {
+      console.error('[auth] Listener error:', err)
+    }
   }
 }
 
-// A session whose token already expired boots signed OUT (the store is cleared
-// before the user is read); one that expires mid-visit signs out on its next
-// request and listeners hear null — same path as auth.signOut().
-try { sweepExpiredSession() } catch {}
-currentUser = getStoredUser()
-onSessionExpired((info) => {
-  const prevId = currentUser && currentUser.id
-  currentUser = null
-  notifyListeners(null)
-  // A seat the owner ended (SESSION_ENDED) also leaves no client caches
-  // behind — the same hygiene as signOut().
-  if (info && info.ended) clearIdentityCaches(prevId)
-  // The realtime sockets were authenticated as the expired session — move them
-  // to the guest identity the requests now go out as (L2 pass, 2026-09-27).
-  void reauthRealtimeClients()
-})
+function scopeOf(user) {
+  if (!user?.id) return null
+  const kind = user.kind === 'teacher' ? 'teacher' : 'student'
+  return `${kind}:${user.id}`
+}
 
-// Every identity change (sign-in, sign-out, team seat login, an OAuth return
-// adopted in place) re-authenticates the page's realtime clients so RLS on the
-// socket follows the identity the requests carry — before this a visitor who
-// signed in kept missing group-visible live events until a reload, and a
-// signed-out device kept receiving the previous account's stream. The live
-// lists and the device's push registration follow the same change
-// (_identity-change.js, P11).
+function purgeIdentityCaches(user) {
+  const scope = scopeOf(user)
+  if (scope) clearIdentityCaches(scope)
+  if (user?.id) clearIdentityCaches(user.id)
+}
+
 function identityChanged() {
-  void reauthRealtimeClients()
   noteIdentityChange()
 }
 
+function clearLogoutFlags() {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('__faheem_logged_out')
+      sessionStorage.removeItem('__faheem_teacher_logged_out')
+      sessionStorage.removeItem('__faheem_student_logged_out')
+      sessionStorage.removeItem(TEACHER_EXPIRED_KEY)
+    }
+  } catch { /* ignore */ }
+}
+
+async function ensureFirebaseSignedOut() {
+  try {
+    if (firebaseAuth.currentUser) {
+      await signOutFirebase()
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+async function fetchTeacherSession() {
+  try {
+    const res = await fetch(`${API_BASE}/api/teacher-auth/session`, {
+      method: 'GET',
+      headers: getTeacherAuthHeaders(),
+      credentials: 'include',
+    })
+    if (!res.ok) return { reachable: false, user: null }
+    const data = await res.json()
+    if (data?.signedIn && data.user && data.user.kind === 'teacher') {
+      return {
+        reachable: true,
+        user: {
+          ...data.user,
+          token: data.token || null,
+          kind: 'teacher',
+        },
+      }
+    }
+    return { reachable: true, user: null }
+  } catch {
+    return { reachable: false, user: null }
+  }
+}
+
+async function fetchStudentSession() {
+  try {
+    const res = await fetch(`${API_BASE}/api/student-auth/session`, {
+      method: 'GET',
+      headers: getStudentAuthHeaders(),
+      credentials: 'include',
+    })
+    if (!res.ok) return { reachable: false, user: null }
+    const data = await res.json()
+    if (data?.signedIn && data.user && data.user.kind === 'student') {
+      if (data.token) {
+        data.user.token = data.token
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem('__faheem_sess_token', data.token)
+          }
+        } catch { /* ignore */ }
+      }
+      return { reachable: true, user: data.user }
+    }
+    return { reachable: true, user: null }
+  } catch {
+    return { reachable: false, user: null }
+  }
+}
+
+onSessionExpired((info) => {
+  const prevUser = currentUser
+  const wasTeacher = Boolean(info?.wasTeacher || prevUser?.kind === 'teacher')
+  authEpoch += 1
+  initPromise = null
+  cancelBackgroundReconcile()
+  updateMemoryUser(null)
+  purgeSensitiveSessionStorage()
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('__faheem_sess_token')
+      sessionStorage.removeItem('__faheem_teacher_preview')
+      if (wasTeacher) {
+        sessionStorage.setItem(TEACHER_EXPIRED_KEY, '1')
+      }
+    }
+  } catch { /* ignore */ }
+  authReady = true
+  notifyListeners(null)
+  purgeIdentityCaches(prevUser)
+  identityChanged()
+})
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return
+    let loggedOut = false
+    try {
+      loggedOut =
+        typeof sessionStorage !== 'undefined' &&
+        (sessionStorage.getItem('__faheem_logged_out') === '1' ||
+          sessionStorage.getItem('__faheem_teacher_logged_out') === '1' ||
+          sessionStorage.getItem('__faheem_student_logged_out') === '1')
+    } catch { /* ignore */ }
+
+    if (loggedOut) {
+      authEpoch += 1
+      initPromise = null
+      clearSessionState()
+      authReady = true
+      notifyListeners(null)
+      try {
+        const hash = window.location.hash || ''
+        if (
+          hash.startsWith('#/teacher') ||
+          hash.startsWith('#/teacher-login') ||
+          hash.startsWith('#/student')
+        ) {
+          window.location.replace(`${window.location.pathname}${window.location.search}#/`)
+        }
+      } catch { /* ignore */ }
+      return
+    }
+
+    if (authReady) {
+      void auth.initAuth({ force: true })
+    }
+  })
+}
+
 export const auth = {
-  /**
-   * Open the Whacka login modal. Handles sign-up, sign-in, and
-   * password recovery in a single flow.
-   *
-   * @returns {Promise<{ id, email, displayName, avatarUrl } | null>}
-   *   Resolves with user object on success, or null if dismissed.
-   *
-   * @example
-   * const user = await auth.signIn()
-   * if (user) console.log('Welcome', user.displayName)
-   */
+  initAuth({ force = false } = {}) {
+    if (!force && authReady && currentUser?.kind) {
+      return Promise.resolve(currentUser)
+    }
+    if (!force && initPromise) return initPromise
+    if (force) {
+      initPromise = null
+    }
+
+    const myEpoch = authEpoch
+    const promise = (async () => {
+      const prevUser = currentUser
+      const prevScope = scopeOf(prevUser)
+
+      const [teacherRes, studentRes] = await Promise.all([
+        fetchTeacherSession(),
+        fetchStudentSession(),
+      ])
+
+      if (myEpoch !== authEpoch || signingOut) {
+        authReady = true
+        return currentUser
+      }
+
+      const teacher = teacherRes.user
+      const student = studentRes.user
+
+      if (teacher) {
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.removeItem('__faheem_sess_token')
+          }
+        } catch { /* ignore */ }
+        purgeSensitiveSessionStorage()
+        await ensureFirebaseSignedOut()
+        if (myEpoch !== authEpoch || signingOut) return currentUser
+        clearLogoutFlags()
+        updateMemoryUser(teacher)
+      } else if (student) {
+        await ensureFirebaseSignedOut()
+        if (myEpoch !== authEpoch || signingOut) return currentUser
+        clearLogoutFlags()
+        updateMemoryUser(student)
+      } else if (teacherRes.reachable && studentRes.reachable) {
+        const wasTeacher = prevUser?.kind === 'teacher'
+        clearSessionState({ keepTeacherExpiredFlag: wasTeacher })
+        if (wasTeacher) {
+          try {
+            if (typeof sessionStorage !== 'undefined') {
+              sessionStorage.setItem(TEACHER_EXPIRED_KEY, '1')
+            }
+          } catch { /* ignore */ }
+        }
+      }
+
+      if (myEpoch !== authEpoch) return currentUser
+      authReady = true
+      notifyListeners(currentUser)
+      if (prevScope !== scopeOf(currentUser)) {
+        purgeIdentityCaches(prevUser)
+        identityChanged()
+      }
+      return currentUser
+    })()
+
+    initPromise = promise
+    return promise
+  },
+
+  async signInTeacher(code) {
+    if (signOutPromise) {
+      await signOutPromise.catch(() => {})
+    }
+    const rawCode = typeof code === 'string' ? code.trim() : ''
+    if (!rawCode) {
+      const err = new Error('رمز الدخول غير صحيح')
+      err.status = 401
+      err.code = 'INVALID_TEACHER_CODE'
+      throw err
+    }
+
+    const res = await fetch(`${API_BASE}/api/teacher-auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ code: rawCode }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok || !body?.signedIn || !body.user) {
+      const err = new Error(body?.error || 'رمز الدخول غير صحيح')
+      err.status = res.status || 401
+      err.code = body?.code || 'INVALID_TEACHER_CODE'
+      err.retryAfterSec = body?.retryAfterSec
+      throw err
+    }
+
+    authEpoch += 1
+    initPromise = null
+
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('__faheem_sess_token')
+        sessionStorage.removeItem('__faheem_teacher_preview')
+      }
+    } catch { /* ignore */ }
+
+    clearLogoutFlags()
+    purgeSensitiveSessionStorage()
+    await ensureFirebaseSignedOut()
+
+    const teacher = {
+      ...body.user,
+      token: body.token || null,
+      kind: 'teacher',
+    }
+    const prevUser = currentUser
+    const prevScope = scopeOf(prevUser)
+    updateMemoryUser(teacher)
+    authReady = true
+    notifyListeners(currentUser)
+    if (prevScope !== scopeOf(currentUser)) {
+      purgeIdentityCaches(prevUser)
+      identityChanged()
+    }
+    try {
+      if (typeof window !== 'undefined' && !window.location.hash.startsWith('#/teacher')) {
+        window.location.hash = '#/teacher'
+      }
+    } catch { /* ignore */ }
+    return currentUser
+  },
+
   async signIn(options = {}) {
     const before = currentUser
+    const beforeScope = scopeOf(before)
     const result = await showAuthModal(options)
     if (!result) return null
 
-    // Signed-in sessions open the ACCOUNT sheet instead of the login form —
-    // the modal reports sign-out / account-deletion back here so listeners
-    // (and the app's UI) update without a reload.
-    if (result.signedOut || result.accountDeleted) {
-      currentUser = null
-      notifyListeners(null)
-      // Same hygiene as signOut(): the departing identity's client caches leave
-      // the device, the sockets move to the guest identity.
-      clearIdentityCaches(before && before.id)
-      identityChanged()
+    if (result.signedOut) {
+      await auth.signOut()
+      purgeIdentityCaches(before)
       return null
     }
 
-    currentUser = result.user
+    authEpoch += 1
+    initPromise = null
+    if (result.user) clearLogoutFlags()
+    updateMemoryUser(result.user || null)
+    authReady = true
     notifyListeners(currentUser)
+    if (beforeScope && beforeScope !== scopeOf(currentUser)) {
+      purgeIdentityCaches(before)
+    }
     identityChanged()
     return currentUser
   },
 
-  /**
-   * Sign out the current user. Clears stored credentials.
-   * After sign-out, data operations fall back to anonymous identity.
-   */
-  signOut() {
-    const prevId = currentUser && currentUser.id
-    storeRemove(TOKEN_KEY)
-    storeRemove(USER_KEY)
-    clearSupabaseToken()
-    currentUser = null
-    notifyListeners(null)
-    // Identity-scoped client caches (the read layer's last-good, useOffline's
-    // read cache) are removed for the identity that just left — the next person
-    // on this device can never be shown them (L2 pass, 2026-09-27).
-    clearIdentityCaches(prevId)
-    identityChanged()
+  async signOut() {
+    if (signOutPromise) return signOutPromise
+
+    signOutPromise = (async () => {
+      signingOut = true
+      authEpoch += 1
+      initPromise = null
+      const prevUser = currentUser
+      const wasTeacher = prevUser?.kind === 'teacher'
+      const wasStudent = prevUser?.kind === 'student'
+      const logoutHeaders = getAuthHeaders({ 'Content-Type': 'application/json' })
+
+      cancelBackgroundReconcile()
+      clearSessionState()
+      authReady = true
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('__faheem_logged_out', '1')
+          if (wasTeacher) {
+            sessionStorage.setItem('__faheem_teacher_logged_out', '1')
+          } else if (wasStudent) {
+            sessionStorage.setItem('__faheem_student_logged_out', '1')
+          }
+        }
+      } catch { /* ignore */ }
+      notifyListeners(null)
+      purgeIdentityCaches(prevUser)
+      identityChanged()
+
+      try {
+        await fetch(`${API_BASE}/api/teacher-auth/logout`, {
+          method: 'POST',
+          headers: logoutHeaders,
+          credentials: 'include',
+          keepalive: true,
+        })
+      } catch {
+        /* ignore */
+      }
+      try {
+        await ensureFirebaseSignedOut()
+      } finally {
+        signingOut = false
+        signOutPromise = null
+        try {
+          if (typeof window !== 'undefined' && window.location.hash !== '#/' && window.location.hash !== '') {
+            window.location.replace(`${window.location.pathname}${window.location.search}#/`)
+          }
+        } catch { /* ignore */ }
+      }
+    })()
+
+    return signOutPromise
   },
 
-  /**
-   * Get the currently signed-in user, or null.
-   * Returns cached data — no network request.
-   *
-   * @returns {{ id, email, displayName, avatarUrl } | null}
-   */
   getCurrentUser() {
     return currentUser
   },
 
-  /**
-   * Check if a user is currently signed in.
-   * @returns {boolean}
-   */
   isAuthenticated() {
-    return currentUser !== null && getStoredToken() !== null
+    if (!currentUser) return false
+    return currentUser.kind === 'teacher' || currentUser.kind === 'student'
   },
 
-  /**
-   * Subscribe to auth state changes. Fires immediately with the
-   * current state, then again on every sign-in or sign-out.
-   *
-   * @param {function} callback - Called with user object or null
-   * @returns {function} unsubscribe
-   *
-   * @example
-   * const unsub = auth.onAuthChange((user) => {
-   *   if (user) console.log('Signed in:', user.email)
-   *   else console.log('Signed out')
-   * })
-   */
+  isAuthReady() {
+    return authReady
+  },
+
+  isTeacher() {
+    return !!currentUser && currentUser.kind === 'teacher'
+  },
+
+  isAdminOwner() {
+    return !!currentUser && currentUser.kind === 'teacher' && (currentUser.isOwner === true || currentUser.role === 'owner')
+  },
+
+  isAppOwner() {
+    return !!currentUser && currentUser.kind === 'teacher'
+  },
+
+  getToken() {
+    return null
+  },
+
+  getAuthHeaders(extra = {}) {
+    return getAuthHeaders(extra)
+  },
+
   onAuthChange(callback) {
     listeners.add(callback)
-    try { callback(currentUser) } catch (err) {
+    try {
+      callback(currentUser)
+    } catch (err) {
       console.error('[auth] onAuthChange initial callback error:', err)
     }
     return () => listeners.delete(callback)
   },
-
-  /**
-   * Is the signed-in user the BUILDER/owner of this app? True only for the person
-   * who created the app in Whacka. The builder is automatically the highest-privilege
-   * admin of the app's shared data + every group (server-enforced). Use this to gate
-   * admin/manager-only UI — it is a UX hint, NOT a security boundary (the server
-   * enforces the real privilege independently).
-   *
-   * @returns {boolean}
-   * @example if (auth.isAppOwner()) showManagerControls()
-   */
-  isAppOwner() {
-    const ownerId = import.meta.env.VITE_APP_OWNER_ID
-    if (!import.meta.env.VITE_PROJECT_ID) {
-      return !!currentUser && (
-        currentUser.isOwner === true ||
-        currentUser.role === 'owner' ||
-        currentUser.id === 'local-owner' ||
-        (!!ownerId && currentUser.id === ownerId)
-      )
-    }
-    return !!ownerId && !!currentUser && currentUser.id === ownerId
-  },
-
-  /**
-   * Get the current auth token (for custom API calls).
-   * @returns {string | null}
-   */
-  getToken() {
-    return getStoredToken()
-  },
 }
 
-/**
- * Adopt an externally-established session. Used by the Teams lib (team.js) after a
- * seat login / accept-invite: it persists the same __whacka_auth_token /
- * __whacka_auth_user keys this module reads, then calls this so auth.getCurrentUser()
- * and onAuthChange() reflect the seat immediately (no reload). The caller writes the
- * token/user/supabase-token first; this only updates the in-memory state + listeners.
- *
- * @param {{ id, email, displayName, avatarUrl } | null} user
- */
-export function adoptSession(user) {
-  currentUser = user
+export function isTeacherSessionExpiredFlag() {
+  try {
+    return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(TEACHER_EXPIRED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function refreshTeacherSession(user, token) {
+  if (!user || user.kind !== 'teacher') return
+  authEpoch += 1
+  initPromise = null
+  const nextUser = {
+    ...user,
+    token: token || currentUser?.token || null,
+    kind: 'teacher',
+  }
+  clearLogoutFlags()
+  updateMemoryUser(nextUser)
+  authReady = true
   notifyListeners(currentUser)
+}
+
+export function adoptSession(user) {
+  const prevUser = currentUser
+  const prevScope = scopeOf(prevUser)
+  authEpoch += 1
+  initPromise = null
+  if (user) clearLogoutFlags()
+  purgeSensitiveSessionStorage()
+  if (!user || user.kind !== 'student') {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('__faheem_sess_token')
+      }
+    } catch { /* ignore */ }
+  }
+  void ensureFirebaseSignedOut()
+  updateMemoryUser(user || null)
+  authReady = true
+  notifyListeners(currentUser)
+  if (prevScope && prevScope !== scopeOf(currentUser)) {
+    purgeIdentityCaches(prevUser)
+  }
   identityChanged()
 }

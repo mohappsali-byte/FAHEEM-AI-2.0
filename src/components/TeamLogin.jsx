@@ -90,22 +90,6 @@ function readInviteCode() {
   try { return new URLSearchParams(window.location.search).get('join') } catch { return null }
 }
 
-// Whacka brand mark — eight rounded spokes around an open centre. Geometry is
-// mirrored from src/components/whacka/mark.ts (can't import across the template
-// boundary). Used in the footer.
-function WhackaMark({ size = 14 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ overflow: 'visible' }}>
-      <path
-        d="M17.9 12 L22.2 12 M16.17 16.17 L19.21 19.21 M12 17.9 L12 22.2 M7.83 16.17 L4.79 19.21 M6.1 12 L1.8 12 M7.83 7.83 L4.79 4.79 M12 6.1 L12 1.8 M16.17 7.83 L19.21 4.79"
-        stroke="currentColor"
-        strokeWidth="2.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
 const FIELD =
   'w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-[15px] text-stone-900 ' +
   'outline-none transition placeholder:text-stone-400 hover:border-stone-300 ' +
@@ -162,11 +146,11 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
         passwordPlaceholder: accepting ? '6 أحرف على الأقل' : 'كلمة المرور',
         submit: accepting ? 'إنشاء الحساب والانضمام' : 'تسجيل الدخول',
         busy: 'يرجى الانتظار…',
-        owner: 'المالك',
-        ownerButton: 'تسجيل الدخول كمالك',
-        ownerBusy: 'جارٍ الفتح…',
-        ownerHint: 'بحساب Whacka الذي تبني به هذا التطبيق — لا توجد كلمة مرور منفصلة للمالك.',
-        ownerMismatch: 'دخلت بحساب {email} وهو لا يملك هذا التطبيق. سجّل الخروج وادخل بالحساب الذي تبني به على whacka.app.',
+        owner: 'المعلم',
+        ownerButton: 'دخول المعلم',
+        ownerBusy: 'جارٍ الانتقال…',
+        ownerHint: 'الدخول برمز دخول المعلم الخاص بك.',
+        ownerMismatch: 'يرجى تسجيل الدخول برمز دخول المعلم.',
         ownerSignOut: 'تسجيل الخروج',
         invalidInvite: 'رابط الدعوة هذا لم يعد صالحًا. اطلب رابطًا جديدًا من المشرف.',
         genericError: 'حدث خطأ ما. حاول مرة أخرى.',
@@ -175,7 +159,7 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
         requestedTitle: 'تم إرسال الطلب',
         requestedBody: 'سيراجع المشرف طلبك — ستتمكن من تسجيل الدخول بعد الموافقة.',
         backToSignIn: 'العودة لتسجيل الدخول',
-        poweredBy: 'مقدَّم من Whacka',
+        poweredBy: 'منصة فهيم للقراءة الجهرية',
         close: 'إغلاق',
         pin: 'الرقم السري (PIN)',
         pinPlaceholder: 'رمزك المكوّن من 6 أرقام',
@@ -230,8 +214,8 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
         owner: 'Dono',
         ownerButton: 'Entrar como dono',
         ownerBusy: 'Abrindo…',
-        ownerHint: 'Usa sua conta Whacka — a mesma com que você cria este app. Não há senha de dono separada.',
-        ownerMismatch: 'Você entrou como {email}, e essa conta não é dona deste app. Saia e use a conta com que você cria em whacka.app.',
+        ownerHint: 'Use o código de acesso do professor.',
+        ownerMismatch: 'Entre com o código de acesso do professor.',
         ownerSignOut: 'Sair',
         invalidInvite: 'Este link de convite não é mais válido. Peça um novo ao seu administrador.',
         genericError: 'Algo deu errado. Tente de novo.',
@@ -240,7 +224,7 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
         requestedTitle: 'Pedido enviado',
         requestedBody: 'Um administrador vai analisar seu pedido — você poderá entrar assim que ele for aprovado.',
         backToSignIn: 'Voltar para o login',
-        poweredBy: 'Com tecnologia de Whacka',
+        poweredBy: 'FAHEEM AI',
         close: 'Fechar',
         pin: 'PIN',
         pinPlaceholder: 'Seu PIN de 6 dígitos',
@@ -295,8 +279,8 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
         owner: 'Dueño',
         ownerButton: 'Iniciar sesión como dueño',
         ownerBusy: 'Abriendo…',
-        ownerHint: 'Usa tu cuenta de Whacka — la misma con la que creas esta app. No hay una contraseña de dueño aparte.',
-        ownerMismatch: 'Iniciaste sesión como {email}, y esa cuenta no es dueña de esta app. Cierra sesión y usa la cuenta con la que creas en whacka.app.',
+        ownerHint: 'Usa tu código de acceso de profesor.',
+        ownerMismatch: 'Inicia sesión con el código de acceso de profesor.',
         ownerSignOut: 'Cerrar sesión',
         invalidInvite: 'Este enlace de invitación ya no es válido. Pide uno nuevo a tu administrador.',
         genericError: 'Algo salió mal. Inténtalo de nuevo.',
@@ -305,7 +289,7 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
         requestedTitle: 'Solicitud enviada',
         requestedBody: 'Un administrador revisará tu solicitud — podrás iniciar sesión cuando la aprueben.',
         backToSignIn: 'Volver a iniciar sesión',
-        poweredBy: 'Con tecnología de Whacka',
+        poweredBy: 'FAHEEM AI',
         close: 'Cerrar',
         pin: 'PIN',
         pinPlaceholder: 'Tu PIN de 6 dígitos',
@@ -359,8 +343,8 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
         owner: 'Owner',
         ownerButton: 'Sign in as owner',
         ownerBusy: 'Opening…',
-        ownerHint: 'Uses your Whacka account — the one you build this app with. No separate owner password.',
-        ownerMismatch: "You signed in as {email}, which doesn't own this app. Sign out and use the account you build with on whacka.app.",
+        ownerHint: 'Sign in using your Teacher Access Code.',
+        ownerMismatch: 'Sign in using a valid Teacher Access Code.',
         ownerSignOut: 'Sign out',
         invalidInvite: 'This invite link is no longer valid. Ask your admin for a new one.',
         genericError: 'Something went wrong. Please try again.',
@@ -369,7 +353,7 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
         requestedTitle: 'Request submitted',
         requestedBody: "An admin will review your request — you'll be able to sign in once you're approved.",
         backToSignIn: 'Back to sign in',
-        poweredBy: 'Powered by Whacka',
+        poweredBy: 'FAHEEM AI',
         close: 'Close',
         pin: 'PIN',
         pinPlaceholder: 'Your 6-digit PIN',
@@ -412,22 +396,22 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
   const NB = brandHidden
     ? (isArabic
         ? {
-            ownerHint: 'الحساب الذي تدير به هذا التطبيق — لا توجد كلمة مرور منفصلة للمالك.',
-            ownerMismatch: 'دخلت بحساب {email} وهو لا يملك هذا التطبيق.',
+            ownerHint: 'الدخول برمز دخول المعلم الخاص بك.',
+            ownerMismatch: 'يرجى استخدام رمز دخول المعلم.',
           }
         : faceLang === 'pt'
         ? {
-            ownerHint: 'A conta com que você gerencia este app — sem senha de dono separada.',
-            ownerMismatch: 'Você entrou como {email}, e essa conta não é dona deste app.',
+            ownerHint: 'Use o código de acesso do professor.',
+            ownerMismatch: 'Use o código de acesso do professor.',
           }
         : faceLang === 'es'
         ? {
-            ownerHint: 'La cuenta con la que administras esta app — sin contraseña de dueño aparte.',
-            ownerMismatch: 'Iniciaste sesión como {email}, y esa cuenta no es dueña de esta app.',
+            ownerHint: 'Usa tu código de acceso de profesor.',
+            ownerMismatch: 'Usa tu código de acceso de profesor.',
           }
         : {
-            ownerHint: 'The account you manage this app with — no separate owner password.',
-            ownerMismatch: "You signed in as {email}, which doesn't own this app.",
+            ownerHint: 'Use your Teacher Access Code.',
+            ownerMismatch: 'Use your Teacher Access Code.',
           })
     : null
   const L = { ...D, ...NB, ...labels }
@@ -585,30 +569,13 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
     if (ownerBusy) return
     setOwnerBusy(true)
     try {
-      // A session can already exist right here: Google/Apple sign-in returns via
-      // a full-page round trip (the await below never resumes across it), and the
-      // workspace "Open as owner" link lands already signed in. For a signed-in
-      // user the modal opens the ACCOUNT sheet, whose only exits are sign-out /
-      // delete / dismiss — it can never resolve a user, so the right-account
-      // owner would dead-end. Adopt the session instead of asking again; a
-      // wrong-account session still falls through to the modal, whose sheet
-      // carries the mismatch notice + sign-out.
-      if (auth.isAuthenticated() && auth.isAppOwner()) {
+      if (auth.isAuthenticated() && auth.isTeacher()) {
         setOwnerMismatchEmail(null)
         onSignedIn?.({ user: auth.getCurrentUser(), role: null, owner: true })
         return
       }
-      const user = await auth.signIn({ context: 'owner' })
-      if (!user) return
-      // Verify before claiming owner: signing in successfully with SOME account
-      // is not being the owner. Asserting owner:true unverified routed
-      // wrong-account owners into empty admin views ("all my data is gone").
-      if (auth.isAppOwner()) {
-        setOwnerMismatchEmail(null)
-        onSignedIn?.({ user, role: null, owner: true })
-      } else {
-        setOwnerMismatchEmail(user.email || '?')
-      }
+      onClose?.()
+      window.location.hash = '#/teacher'
     } finally {
       setOwnerBusy(false)
     }
@@ -890,12 +857,9 @@ export default function TeamLogin({ appName, mode, code, ownerSignIn = true, onS
         </button>
       )}
 
-      {!brandHidden && (
-        <p className="mt-6 flex items-center justify-center gap-1.5 text-xs font-medium text-stone-400">
-          <WhackaMark size={14} />
-          {L.poweredBy}
-        </p>
-      )}
+      <p className="mt-6 flex items-center justify-center gap-1.5 text-xs font-medium text-stone-400">
+        {L.poweredBy}
+      </p>
     </div>
   )
 

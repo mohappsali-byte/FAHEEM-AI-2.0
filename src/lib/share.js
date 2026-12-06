@@ -29,9 +29,18 @@ function openUrl(url) {
     window.location.href = url;
     return;
   }
-  // New tab where allowed (must be inside a user gesture); fall back to navigation.
-  const w = window.open(url, '_blank', 'noopener');
-  if (!w) window.location.href = url;
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch {
+    window.location.href = url;
+  }
 }
 
 // wa.me's redirect service replaces every 4-byte UTF-8 character — i.e. ALL

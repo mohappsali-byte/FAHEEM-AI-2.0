@@ -1,73 +1,156 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
-  ChevronRight, Mic, Square, RotateCcw, Loader2, AlertCircle, CheckCircle2,
-  Lightbulb, ArrowLeft, LogIn, Ear, Target, GraduationCap, BookOpenText, Sparkles,
-  Headphones, ShieldCheck, Hash, Library,
+  ChevronRight, Mic, Square, RotateCcw, Loader2, AlertCircle, RefreshCw,
+  ArrowLeft, Headphones, ShieldCheck, Volume2,
 } from 'lucide-react'
 import { audio } from '../lib/audio'
+import { db } from '../lib/db'
+import { toUserErrorMessage } from '../lib/_errors'
+import { createLocalRecorder, getPlayableAudioUrl, isRecordingSupported, uploadLocalRecording } from '../lib/localAudio'
 import { speech } from '../speech'
 import { levelOf, countWords, textsOfLevel, nextTextIn } from '../curriculum'
 import { useTextLibrary } from '../texts'
 import { evaluatePronunciation } from '../evaluator'
 import { saveAttempt } from '../attempts'
+import { normalizeEvaluationToReportPayload, savePermanentReport } from '../reports'
+import { recordLocalPractice } from '../gamification'
 import { useAuth } from '../hooks/useAuth'
+import { useStudentPrefs } from '../hooks/useStudentPrefs'
 import ScoreRing from '../components/ScoreRing'
-import LetterChips from '../components/LetterChips'
-import WordDiff from '../components/WordDiff'
 import ReadStage from '../components/ReadStage'
-import { StatusBadge } from '../components/AttemptCard'
+import FaheemMascot from '../components/FaheemMascot'
+import ReadingResultView from '../components/ReadingResultView'
 import { diffWords } from '../textDiff'
+
+function createAttemptId() {
+  const bytes = new Uint8Array(8)
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `att_${hex}`
+}
 
 export default function Read() {
   const { textId } = useParams()
+  const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const { texts, loading } = useTextLibrary()
   const text = useMemo(() => texts.find((t) => t.id === textId) || null, [texts, textId])
   const level = text ? levelOf(text.level) : levelOf('easy')
   const list = useMemo(() => (text ? textsOfLevel(texts, text.level) : []), [texts, text])
   const indexInLevel = text ? list.findIndex((t) => t.id === text.id) : 0
-  const { signedIn } = useAuth()
+  const { signedIn, loading: authLoading, user, isOwner } = useAuth()
+  const isTeacher = isOwner || user?.kind === 'teacher'
+  const canPersistStudentData = signedIn && !isTeacher
+  const { gradeInfo } = useStudentPrefs()
 
-  const [mode, setMode] = useState(null)          // null | practice | test
-  const [status, setStatus] = useState('idle')    // idle | recording | analyzing | result
+  const queryMode = searchParams.get('mode')
+  const assignmentId = searchParams.get('assignmentId') || ''
+  const initialMode = queryMode === 'practice' || queryMode === 'test' ? queryMode : null
+
+  const [mode, setMode] = useState(initialMode) // null | practice | test
+  const [status, setStatus] = useState('idle') // idle | recording | analyzing | analysis_failed | result
+  const [analysisStep, setAnalysisStep] = useState(0)
   const [seconds, setSeconds] = useState(0)
   const [result, setResult] = useState(null)
+  const [analysisFailure, setAnalysisFailure] = useState(null)
   const [error, setError] = useState('')
   const [audioError, setAudioError] = useState('')
   const [saveState, setSaveState] = useState(null)
   const [session, setSession] = useState([])
   const [finished, setFinished] = useState(false)
   const [liveHeard, setLiveHeard] = useState('')
-  const [engine, setEngine] = useState('browser')
+  const [previewAudioUrl, setPreviewAudioUrl] = useState('')
+  const [assignmentAuth, setAssignmentAuth] = useState(() => (assignmentId ? 'checking' : 'none'))
+  const [assignmentRetryTick, setAssignmentRetryTick] = useState(0)
 
   const recorderRef = useRef(null)
   const speechRef = useRef(null)
   const wordCache = useRef(new Map())
   const playerRef = useRef(null)
+  const previewUrlRef = useRef('')
+  const pendingSaveRef = useRef(null)
 
   const maxSeconds = useMemo(() => {
     const words = countWords(text?.text || '')
-    return Math.min(50, Math.max(14, words * 2.4))
+    return Math.min(50, Math.max(14, Math.ceil(words * 2.4)))
   }, [text])
+
+  const revokePreview = useCallback(() => {
+    if (previewUrlRef.current) {
+      try { URL.revokeObjectURL(previewUrlRef.current) } catch {}
+      previewUrlRef.current = ''
+    }
+    setPreviewAudioUrl('')
+  }, [])
 
   useEffect(() => () => {
     try { speechRef.current?.cancel() } catch {}
     try { recorderRef.current?.cancel() } catch {}
     try { playerRef.current?.pause() } catch {}
     speech.stopSpeaking()
+    if (previewUrlRef.current) {
+      try { URL.revokeObjectURL(previewUrlRef.current) } catch {}
+    }
   }, [])
 
   useEffect(() => {
-    setMode(null)
+    setMode(queryMode === 'practice' || queryMode === 'test' ? queryMode : null)
     setStatus('idle')
     setResult(null)
+    setAnalysisFailure(null)
     setError('')
     setAudioError('')
     setSaveState(null)
     setSeconds(0)
     setLiveHeard('')
-  }, [textId])
+    pendingSaveRef.current = null
+    revokePreview()
+  }, [textId, queryMode, assignmentId, revokePreview])
+
+  useEffect(() => {
+    if (!assignmentId) {
+      setAssignmentAuth('none')
+      return
+    }
+    if (authLoading) {
+      setAssignmentAuth('checking')
+      return
+    }
+    if (!signedIn || !user?.id) {
+      setAssignmentAuth('auth_required')
+      return
+    }
+    if (isTeacher) {
+      setAssignmentAuth('teacher_preview')
+      return
+    }
+    let alive = true
+    setAssignmentAuth('checking')
+    db.getShared('assignments', assignmentId)
+      .then((doc) => {
+        if (!alive) return
+        if (doc && doc.studentId === user.id) {
+          setAssignmentAuth('allowed')
+        } else {
+          setAssignmentAuth('denied')
+        }
+      })
+      .catch((err) => {
+        if (!alive) return
+        const code = String(err?.code || '')
+        if (err?.status === 403 || err?.status === 404 || code === 'FORBIDDEN' || code === 'PERMISSION_DENIED' || code === 'NOT_FOUND') {
+          setAssignmentAuth('denied')
+        } else {
+          setAssignmentAuth('error')
+        }
+      })
+    return () => { alive = false }
+  }, [assignmentId, authLoading, signedIn, isTeacher, user?.id, assignmentRetryTick])
 
   useEffect(() => {
     if (status !== 'recording') return
@@ -75,38 +158,428 @@ export default function Read() {
     return () => clearInterval(t)
   }, [status])
 
-  const finishWithTranscript = useCallback(async (transcript) => {
+  const runEvaluationAndPersist = useCallback(async ({
+    attemptId,
+    heard,
+    blob,
+    mimeType,
+    durationSec,
+    localPreview,
+    existingAudioId = null,
+    existingAudioUrl = null,
+  }) => {
     if (!text) return
+    const isPractice = (mode || 'practice') === 'practice'
+    let uploadedAudioId = existingAudioId || null
+    let uploadedAudioUrl = existingAudioUrl || null
+    let audioUploadFailed = false
+
     setStatus('analyzing')
-    const heard = String(transcript || '').trim()
+    setError('')
+    setAnalysisFailure(null)
+    setAnalysisStep(0) // جارٍ استقبال تسجيلك الصوتي...
+
+    if (canPersistStudentData && !uploadedAudioId && blob) {
+      try {
+        const up = await uploadLocalRecording({
+          blob,
+          durationSec,
+          attemptId: isPractice ? null : attemptId,
+          mimeType,
+        })
+        uploadedAudioId = up.id || null
+        uploadedAudioUrl = up.audioUrl || null
+      } catch (upErr) {
+        audioUploadFailed = true
+        if (!heard) {
+          setAnalysisFailure({
+            attemptId,
+            audioId: null,
+            audioUrl: localPreview || null,
+            blob,
+            mimeType,
+            durationSec,
+            transcript: heard,
+            reason: toUserErrorMessage(upErr, 'تعذّر رفع التسجيل الصوتي للتحليل. تسجيلك محفوظ مؤقتاً — اضغط «إعادة التحليل».'),
+            errorCode: upErr?.code || 'UPLOAD_FAILED',
+            isSilent: false,
+          })
+          setStatus('analysis_failed')
+          return
+        }
+      }
+    }
+
+    if (!isPractice && canPersistStudentData && blob && !uploadedAudioUrl) {
+      audioUploadFailed = true
+    }
+
+    setAnalysisStep(1) // جارٍ التعرف على الكلمات...
     const evaluation = await evaluatePronunciation({
       target: text.text,
       transcript: heard,
       focus: text.tip,
       levelName: level.name,
+      durationSec,
+      audioId: uploadedAudioId,
     })
-    const diff = diffWords(text.text, heard)
-    setResult({ ...evaluation, transcript: heard })
-    setStatus('result')
-    setSession((prev) => [...prev, { id: text.id, title: text.title, score: evaluation.score, level: text.level }])
 
-    if (signedIn) {
-      setSaveState('saving')
-      try {
-        await saveAttempt({
+    const hasValidEvaluation =
+      evaluation &&
+      evaluation.ok !== false &&
+      evaluation.analysisStatus !== 'failed' &&
+      evaluation.analysisStatus !== 'silent_audio' &&
+      evaluation.score !== null &&
+      evaluation.score !== undefined &&
+      Number.isFinite(Number(evaluation.score)) &&
+      Boolean(evaluation.hasTranscript)
+
+    if (!hasValidEvaluation) {
+      setAnalysisFailure({
+        attemptId,
+        audioId: uploadedAudioId || evaluation?.audioId || null,
+        audioUrl: localPreview || uploadedAudioUrl || null,
+        blob: blob || null,
+        mimeType: mimeType || '',
+        durationSec,
+        transcript: heard,
+        reason:
+          evaluation?.errorMessage ||
+          'تعذر إكمال التحليل الصوتي لهذا التسجيل. اضغط «إعادة التحليل» لإعادة المعالجة دون الحاجة لإعادة التسجيل.',
+        errorCode: evaluation?.errorCode || 'ANALYSIS_FAILED',
+        isSilent: evaluation?.analysisStatus === 'silent_audio' || evaluation?.errorCode === 'SILENT_AUDIO',
+      })
+      setStatus('analysis_failed')
+      return
+    }
+
+    setAnalysisStep(2) // جارٍ تحليل مهارات القراءة...
+    const finalTranscript = typeof evaluation.transcript === 'string'
+      ? evaluation.transcript
+      : heard
+    const opsForStats = Array.isArray(evaluation.ops) && evaluation.ops.length > 0
+      ? evaluation.ops
+      : diffWords(text.text, finalTranscript).ops
+    const diff = diffWords(text.text, finalTranscript)
+    const computedStats = evaluation.counts || { ...diff.counts, total: diff.total }
+
+    setAnalysisStep(3) // جارٍ إعداد تقريرك التعليمي...
+
+    setResult({
+      ...evaluation,
+      attemptId,
+      audioId: uploadedAudioId,
+      transcript: finalTranscript,
+      ops: opsForStats,
+      audioUrl: localPreview || uploadedAudioUrl || null,
+      audioUploadFailed,
+    })
+    setStatus('result')
+
+    // التدريب الذاتي: يُحفظ للطالب فقط في سجله وتقاريره الدائمة بعد اكتمال التحليل الفعلي فقط
+    if (isPractice) {
+      if (canPersistStudentData) {
+        setSession((prev) => [...prev, { attemptId, id: text.id, title: text.title, score: evaluation.score, level: text.level }])
+        recordLocalPractice(user?.id, {
+          textId: text.id,
+          title: text.title,
+          level: text.level,
+          levelName: level.name,
+          score: evaluation.score,
+          subScores: evaluation.subScores || null,
+        })
+        const reportPayload = normalizeEvaluationToReportPayload({
+          attemptId,
           text,
           level,
-          evaluation,
-          transcript: heard,
-          mode: mode || 'test',
-          stats: { ...diff.counts, total: diff.total },
+          mode: 'practice',
+          evaluation: { ...evaluation, ops: opsForStats },
+          transcript: finalTranscript,
+          stats: computedStats,
+          audioUrl: uploadedAudioUrl,
+          assignmentId: null,
+          grade: gradeInfo?.id || '',
+          studentName: user?.displayName || '',
+          studentId: user?.id || '',
         })
-        setSaveState('saved')
-      } catch {
+        pendingSaveRef.current = {
+          attemptId,
+          mode: 'practice',
+          text,
+          level,
+          evaluation: { ...evaluation, ops: opsForStats },
+          transcript: finalTranscript,
+          stats: computedStats,
+          audioUrl: uploadedAudioUrl,
+          assignmentId: null,
+          blob: blob || null,
+          durationSec,
+          grade: gradeInfo?.id || '',
+          studentName: user?.displayName || '',
+          studentId: user?.id || '',
+        }
+        setSaveState('saving')
+        try {
+          const repRes = await savePermanentReport(reportPayload)
+          if (repRes?.report) {
+            setResult((prev) => (prev ? { ...prev, attemptId, savedReport: repRes.report } : prev))
+            setSaveState('saved_practice')
+            try { window.dispatchEvent(new CustomEvent('faheem:reports-updated')) } catch {}
+          } else {
+            setSaveState('failed')
+          }
+        } catch {
+          setSaveState('failed')
+        }
+      } else {
+        setSaveState(isTeacher ? 'teacher_preview' : null)
+      }
+      return
+    }
+
+    if (isTeacher) {
+      pendingSaveRef.current = null
+      setSaveState('teacher_preview')
+      return
+    }
+
+    pendingSaveRef.current = {
+      attemptId,
+      mode: 'test',
+      text,
+      level,
+      evaluation: { ...evaluation, ops: opsForStats },
+      transcript: finalTranscript,
+      stats: computedStats,
+      audioUrl: uploadedAudioUrl,
+      assignmentId: assignmentId || null,
+      blob: blob || null,
+      durationSec,
+      grade: gradeInfo?.id || '',
+      studentName: user?.displayName || '',
+      studentId: user?.id || '',
+      attemptSaved: false,
+      reportSaved: false,
+    }
+
+    // الاختبار/الواجب الرسمي: يُحفظ التسجيل والتقرير في attempts و reports بعد اكتمال التحليل بنجاح فقط
+    if (canPersistStudentData) {
+      if (audioUploadFailed || (assignmentId && assignmentAuth !== 'allowed')) {
         setSaveState('failed')
+      } else {
+        setAnalysisStep(4) // جارٍ حفظ النتيجة...
+        setSaveState('saving')
+        try {
+          const saved = await saveAttempt({
+            id: attemptId,
+            text,
+            level,
+            evaluation,
+            transcript: finalTranscript,
+            mode: 'test',
+            stats: computedStats,
+            audioUrl: uploadedAudioUrl,
+            assignmentId: assignmentId || null,
+          })
+          if (saved) pendingSaveRef.current.attemptSaved = saved
+
+          const reportPayload = normalizeEvaluationToReportPayload({
+            attemptId,
+            text,
+            level,
+            mode: 'test',
+            evaluation: { ...evaluation, ops: opsForStats },
+            transcript: finalTranscript,
+            stats: computedStats,
+            audioUrl: uploadedAudioUrl,
+            assignmentId: assignmentId || null,
+            grade: gradeInfo?.id || '',
+            studentName: user?.displayName || '',
+            studentId: user?.id || '',
+          })
+          const repRes = await savePermanentReport(reportPayload)
+          if (repRes?.report) {
+            pendingSaveRef.current.reportSaved = repRes.report
+            setResult((prev) => (prev ? { ...prev, attemptId, savedReport: repRes.report } : prev))
+          }
+
+          if (!saved || !repRes?.report) {
+            setSaveState('failed')
+          } else {
+            setSaveState(saved.syncState === 'synced' ? 'saved_synced' : 'saved_pending')
+            setSession((prev) => [
+              ...prev,
+              { attemptId, id: text.id, title: text.title, score: evaluation.score, level: text.level },
+            ])
+            try { window.dispatchEvent(new CustomEvent('faheem:reports-updated')) } catch {}
+          }
+        } catch {
+          setSaveState('failed')
+        }
       }
     }
-  }, [text, level, signedIn, mode])
+  }, [text, level, canPersistStudentData, isTeacher, user?.id, user?.displayName, gradeInfo?.id, mode, assignmentId, assignmentAuth])
+
+  const finishAttempt = useCallback(async ({ transcript, recResult }) => {
+    if (!text) return
+    const heard = String(transcript || '').trim()
+    const validAudio = !!(recResult && recResult.ok && recResult.blob)
+    const durationSec = recResult?.durationSec ?? (seconds >= 2 ? seconds : null)
+
+    if (!heard && !validAudio) {
+      setStatus('idle')
+      setError('لم يصل صوت واضح للتسجيل. اقترب قليلاً من الميكروفون وحاول مرة أخرى.')
+      return
+    }
+
+    let localPreview = ''
+    if (validAudio) {
+      revokePreview()
+      localPreview = URL.createObjectURL(recResult.blob)
+      previewUrlRef.current = localPreview
+      setPreviewAudioUrl(localPreview)
+    }
+
+    await runEvaluationAndPersist({
+      attemptId: createAttemptId(),
+      heard,
+      blob: validAudio ? recResult.blob : null,
+      mimeType: recResult?.mimeType || '',
+      durationSec,
+      localPreview,
+      existingAudioId: null,
+      existingAudioUrl: null,
+    })
+  }, [text, seconds, revokePreview, runEvaluationAndPersist])
+
+  const reanalyzeAudio = useCallback(async () => {
+    if (!analysisFailure) return
+    await runEvaluationAndPersist({
+      attemptId: analysisFailure.attemptId || createAttemptId(),
+      heard: analysisFailure.transcript || '',
+      blob: analysisFailure.blob || null,
+      mimeType: analysisFailure.mimeType || '',
+      durationSec: analysisFailure.durationSec ?? null,
+      localPreview: previewUrlRef.current || analysisFailure.audioUrl || '',
+      existingAudioId: analysisFailure.audioId || null,
+      existingAudioUrl: analysisFailure.audioId ? `/api/audio/${analysisFailure.audioId}` : null,
+    })
+  }, [analysisFailure, runEvaluationAndPersist])
+
+  const retrySave = useCallback(async () => {
+    const pending = pendingSaveRef.current
+    if (!pending || !canPersistStudentData) return
+    setSaveState('saving')
+    try {
+      let audioUrl = pending.audioUrl
+      if (!audioUrl && pending.blob) {
+        const up = await uploadLocalRecording({
+          blob: pending.blob,
+          durationSec: pending.durationSec,
+          attemptId: pending.mode === 'practice' ? null : pending.attemptId,
+        })
+        audioUrl = up.audioUrl || null
+        pending.audioUrl = audioUrl
+        if (audioUrl) {
+          setResult((prev) => (prev ? {
+            ...prev,
+            audioUploadFailed: false,
+            audioUrl: previewUrlRef.current || audioUrl,
+          } : prev))
+        }
+      }
+
+      if (pending.mode === 'practice') {
+        const reportPayload = normalizeEvaluationToReportPayload({
+          attemptId: pending.attemptId,
+          text: pending.text,
+          level: pending.level,
+          mode: 'practice',
+          evaluation: pending.evaluation,
+          transcript: pending.transcript,
+          stats: pending.stats,
+          audioUrl,
+          assignmentId: null,
+          grade: pending.grade || '',
+          studentName: pending.studentName || '',
+          studentId: pending.studentId || '',
+        })
+        const repRes = await savePermanentReport(reportPayload)
+        if (!repRes?.report) {
+          setSaveState('failed')
+          return
+        }
+        setResult((prev) => (prev ? { ...prev, attemptId: pending.attemptId, savedReport: repRes.report } : prev))
+        setSaveState('saved_practice')
+        try { window.dispatchEvent(new CustomEvent('faheem:reports-updated')) } catch {}
+        return
+      }
+
+      let saved = pending.attemptSaved
+      if (!saved) {
+        saved = await saveAttempt({
+          id: pending.attemptId,
+          upsert: true,
+          text: pending.text,
+          level: pending.level,
+          evaluation: pending.evaluation,
+          transcript: pending.transcript,
+          mode: 'test',
+          stats: pending.stats,
+          audioUrl,
+          assignmentId: pending.assignmentId,
+        })
+        pending.attemptSaved = saved
+      }
+
+      let savedRep = pending.reportSaved
+      if (!savedRep) {
+        const reportPayload = normalizeEvaluationToReportPayload({
+          attemptId: pending.attemptId,
+          text: pending.text,
+          level: pending.level,
+          mode: 'test',
+          evaluation: pending.evaluation,
+          transcript: pending.transcript,
+          stats: pending.stats,
+          audioUrl,
+          assignmentId: pending.assignmentId,
+          grade: pending.grade || '',
+          studentName: pending.studentName || '',
+          studentId: pending.studentId || '',
+        })
+        const repRes = await savePermanentReport(reportPayload)
+        savedRep = repRes?.report || null
+        pending.reportSaved = savedRep
+      }
+
+      if (savedRep) {
+        setResult((prev) => (prev ? { ...prev, attemptId: pending.attemptId, savedReport: savedRep } : prev))
+      }
+
+      if (!saved || !savedRep) {
+        setSaveState('failed')
+        return
+      }
+      setSaveState(saved.syncState === 'synced' ? 'saved_synced' : 'saved_pending')
+      try { window.dispatchEvent(new CustomEvent('faheem:reports-updated')) } catch {}
+      setSession((prev) => {
+        if (prev.some((item) => item.attemptId === pending.attemptId)) return prev
+        return [
+          ...prev,
+          {
+            attemptId: pending.attemptId,
+            id: pending.text.id,
+            title: pending.text.title,
+            score: pending.evaluation.score,
+            level: pending.text.level,
+          },
+        ]
+      })
+    } catch {
+      setSaveState('failed')
+    }
+  }, [canPersistStudentData])
 
   const stopRecording = useCallback(async () => {
     const live = speechRef.current
@@ -121,32 +594,54 @@ export default function Read() {
       if (live) {
         const res = await live.stop()
         heard = res?.text || ''
-        failure = live.error || ''
-      } else {
-        const res = await rec.stop()
-        heard = res?.text || ''
+        failure = res?.error || live.error || ''
       }
 
-      if (!String(heard).trim()) {
+      let recResult = null
+      if (rec) {
+        recResult = await rec.stop()
+      }
+
+      if (recResult?.disconnected) {
+        setStatus('idle')
+        setError('انقطع اتصال الميكروفون أثناء التسجيل. تأكد من توصيله ثم أعد المحاولة.')
+        return
+      }
+
+      if (recResult && !recResult.ok) {
+        if (recResult.errorCode === 'DURATION_TOO_SHORT') {
+          setStatus('idle')
+          setError('التسجيل قصير جداً. اقرأ النص بصوت واضح ثم أوقف التسجيل.')
+          return
+        }
+        if (recResult.errorCode === 'AUDIO_TOO_LARGE') {
+          setStatus('idle')
+          setError('التسجيل طويل جداً. حاول قراءة النص في مدة أقصر.')
+          return
+        }
+        if (!String(heard).trim()) {
+          setStatus('idle')
+          setError('لم يُلتقط صوت واضح من الميكروفون. حاول مرة أخرى.')
+          return
+        }
+      }
+
+      if (!String(heard).trim() && !(recResult && recResult.ok)) {
         setStatus('idle')
         if (failure === 'not-allowed' || failure === 'service-not-allowed' || failure === 'audio-capture') {
-          setError('لم نتمكن من فتح الميكروفون. اسمح للموقع باستخدامه من إعدادات المتصفح ثم أعد المحاولة.')
+          setError('نحتاج إلى إذن الميكروفون لنستمع إلى قراءتك. اسمح له ثم أعد المحاولة.')
         } else {
-          setError('لم نسمع صوتاً واضحاً. اقترب من الميكروفون واقرأ بصوت أعلى قليلاً.')
+          setError('لم نسمع صوتك بوضوح. اقترب من الميكروفون وحاول مجدداً.')
         }
         return
       }
 
-      await finishWithTranscript(heard)
+      await finishAttempt({ transcript: heard, recResult })
     } catch (err) {
       setStatus('idle')
-      if (err?.code === 'CREDITS_EXHAUSTED' || err?.status === 402 || err?.status === 429) {
-        setError('تعذّر إكمال التحليل الآن — انتهت الحصة المتاحة للتحليل الصوتي لهذا الحساب. أعد المحاولة بعد قليل، أو اطلب من معلمك متابعة الحصة.')
-      } else {
-        setError(err?.say || 'لم نسمع تسجيلاً واضحاً. اقرأ النص بصوتك ثم اضغط الإنهاء.')
-      }
+      setError(toUserErrorMessage(err, 'تعذّر إنهاء التحليل الآن. أعد المحاولة.'))
     }
-  }, [finishWithTranscript])
+  }, [finishAttempt])
 
   useEffect(() => {
     if (status === 'recording' && seconds >= maxSeconds) stopRecording()
@@ -155,11 +650,54 @@ export default function Read() {
   async function startRecording() {
     setError('')
     setResult(null)
+    setAnalysisFailure(null)
     setSaveState(null)
     setLiveHeard('')
+    pendingSaveRef.current = null
+    revokePreview()
 
-    // المسار الأساسي: التعرف على الكلام داخل الجهاز — بلا استهلاك رصيد
-    if (speech.recognitionSupported) {
+    const canRecordAudio = isRecordingSupported()
+    const canStt = speech.recognitionSupported()
+    const isMobileBrowser =
+      typeof navigator !== 'undefined' &&
+      /Android|iPhone|iPad|iPod|Mobile|SamsungBrowser/i.test(navigator.userAgent || '')
+
+    if (!canRecordAudio && !canStt) {
+      setError('هذا المتصفح لا يدعم التسجيل الصوتي. جرّب Chrome أو Edge أو Safari.')
+      return
+    }
+
+    let localRec = null
+    if (canRecordAudio) {
+      try {
+        localRec = await createLocalRecorder({
+          maxSeconds,
+          onTrackEnded: () => {
+            try { speechRef.current?.cancel() } catch {}
+            speechRef.current = null
+            recorderRef.current = null
+            setStatus('idle')
+            setError('انقطع الميكروفون أثناء التسجيل. تأكد منه ثم أعد المحاولة.')
+          },
+        })
+      } catch (err) {
+        const name = String(err?.name || '')
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setError('اسمح للموقع باستخدام الميكروفون من شريط المتصفح ثم أعد المحاولة.')
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          setError('لم يتم العثور على ميكروفون متصل بالجهاز.')
+        } else {
+          setError('تعذّر فتح الميكروفون. تأكد من عدم استخدامه في برنامج آخر.')
+        }
+        return
+      }
+    }
+
+    recorderRef.current = localRec
+
+    // على الهواتف الذكية يتسبب تشغيل SpeechRecognition بالتوازي مع MediaRecorder في سحب الميكروفون؛ نعتمد على تسجيل الصوت للخادم
+    const shouldRunLiveStt = canStt && !(isMobileBrowser && localRec)
+    if (shouldRunLiveStt) {
       try {
         const live = speech.listen({
           onPartial: ({ final, interim }) => setLiveHeard(`${final} ${interim}`.replace(/\s+/g, ' ').trim()),
@@ -167,40 +705,35 @@ export default function Read() {
             if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
               try { speechRef.current?.cancel() } catch {}
               speechRef.current = null
-              setStatus('idle')
-              setError('لم نتمكن من فتح الميكروفون. اسمح للموقع باستخدامه من إعدادات المتصفح ثم أعد المحاولة.')
+              // لا نلغي تسجيل MediaRecorder إن كان يعمل بنجاح
+              if (!recorderRef.current) {
+                setStatus('idle')
+                setError('اسمح للموقع باستخدام الميكروفون ثم أعد المحاولة.')
+              }
             }
           },
         })
         speechRef.current = live
-        setEngine('browser')
         setSeconds(0)
         setStatus('recording')
         return
       } catch {
-        // نكمل بالمسار الاحتياطي أدناه
+        speechRef.current = null
       }
     }
 
-    if (!audio.isSupported) {
-      setError('التسجيل غير مدعوم في هذا المتصفح. جرّب Chrome أو Safari حديثاً.')
-      return
-    }
-    try {
-      const rec = await audio.record()
-      recorderRef.current = rec
-      setEngine('cloud')
+    if (localRec) {
       setSeconds(0)
       setStatus('recording')
-    } catch {
-      setError('لم نتمكن من فتح الميكروفون. تأكد من السماح باستخدامه لهذا الموقع.')
+      return
     }
+
+    setError('تعذّر بدء التسجيل الصوتي في هذا المتصفح.')
   }
 
   const speakWord = useCallback(async (word) => {
     const key = String(word).trim()
     try {
-      // صوت الجهاز أولاً — فوري وبلا استهلاك
       const local = speech.hasArabicVoiceSync() || (await speech.hasArabicVoice())
       if (local) {
         speech.speak(key, { rate: 0.85 }).then((played) => {
@@ -226,25 +759,28 @@ export default function Read() {
 
   function retry() {
     setResult(null)
+    setAnalysisFailure(null)
     setError('')
     setSaveState(null)
     setSeconds(0)
     setStatus('idle')
+    pendingSaveRef.current = null
+    revokePreview()
   }
 
   function next() {
     const nextText = nextTextIn(texts, text)
-    if (nextText) navigate(`/student/read/${nextText.id}`)
+    if (nextText) navigate(`/student/read/${nextText.id}?mode=${mode || 'practice'}`)
     else setFinished(true)
   }
 
   function restartLevel() {
     setSession([])
     setFinished(false)
-    setMode(null)
     setStatus('idle')
     setResult(null)
-    if (list[0]) navigate(`/student/read/${list[0].id}`)
+    revokePreview()
+    if (list[0]) navigate(`/student/read/${list[0].id}?mode=${mode || 'practice'}`)
   }
 
   if (loading && !text) {
@@ -257,50 +793,138 @@ export default function Read() {
     )
   }
 
-  if (!text) {
+  if (assignmentId && assignmentAuth === 'checking') {
     return (
-      <div className="h-full overflow-y-auto flex items-center justify-center p-6">
-        <div className="text-center">
-          <p className="font-display t-title text-[#172554]">لم نجد هذا النص</p>
-          <Link to="/student/texts" className="mt-3 inline-block t-small font-bold text-primary underline">العودة إلى المكتبة</Link>
+      <div className="h-full overflow-y-auto">
+        <div className="mx-auto w-full max-w-3xl px-4 py-8">
+          <div className="h-64 rounded-3xl shimmer" />
         </div>
       </div>
     )
   }
 
-  // ── خلاصة المستوى ──
+  if (assignmentId && assignmentAuth === 'auth_required') {
+    return (
+      <div className="h-full overflow-y-auto flex items-center justify-center p-6">
+        <div className="student-card rounded-3xl p-8 text-center max-w-md w-full space-y-4">
+          <p className="font-display text-xl text-[#1E293B]">سجّل الدخول لفتح الواجب</p>
+          <p className="text-sm text-[#475569]">يجب تسجيل الدخول بحساب الطالب المعني للتحقق من ملكية هذا الواجب.</p>
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="tap-44 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-5 py-2.5 text-sm font-bold"
+          >
+            دخول الطالب
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (assignmentId && assignmentAuth === 'teacher_preview') {
+    return (
+      <div className="h-full overflow-y-auto flex items-center justify-center p-6">
+        <div className="student-card rounded-3xl p-8 text-center max-w-md w-full space-y-4">
+          <p className="font-display text-xl text-[#1E293B]">واجب مخصص للطالب فقط</p>
+          <p className="text-sm text-[#475569]">
+            في وضع معاينة المعلم لا يمكن فتح أو تسليم واجبات الطلاب. لإدارة الواجبات انتقل إلى لوحة المعلم.
+          </p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Link to="/teacher/assignments" className="tap-44 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-5 py-2.5 text-sm font-bold">
+              واجبات الطلاب في لوحة المعلم
+            </Link>
+            <Link to="/student" className="tap-44 inline-flex items-center gap-2 rounded-2xl bg-white border border-[#C7D2FE] px-5 py-2.5 text-sm font-bold text-[#4338E8]">
+              العودة للمعاينة
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (assignmentId && assignmentAuth === 'denied') {
+    return (
+      <div className="h-full overflow-y-auto flex items-center justify-center p-6">
+        <div className="student-card rounded-3xl p-8 text-center max-w-md w-full space-y-4">
+          <p className="font-display text-xl text-[#1E293B]">هذا الواجب غير متاح لحسابك</p>
+          <p className="text-sm text-[#475569]">الواجب المطلوب غير موجود أو أُسند إلى طالب آخر.</p>
+          <Link to="/student/assignments" className="tap-44 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-5 py-2.5 text-sm font-bold">
+            العودة إلى واجباتي
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
+  if (assignmentId && assignmentAuth === 'error') {
+    return (
+      <div className="h-full overflow-y-auto flex items-center justify-center p-6">
+        <div className="student-card rounded-3xl p-8 text-center max-w-md w-full space-y-4">
+          <p className="font-display text-xl text-[#1E293B]">تعذّر التحقق من الواجب</p>
+          <p className="text-sm text-[#475569]">تحقّق من الاتصال بالشبكة ثم أعد المحاولة.</p>
+          <button
+            type="button"
+            onClick={() => setAssignmentRetryTick((n) => n + 1)}
+            className="tap-44 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-5 py-2.5 text-sm font-bold"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (!text) {
+    return (
+      <div className="h-full overflow-y-auto flex items-center justify-center p-6">
+        <div className="student-card rounded-3xl p-8 text-center max-w-md w-full">
+          <p className="font-display text-xl text-[#1E293B]">لم نجد هذا النص</p>
+          <Link to="/student/texts" className="tap-44 mt-4 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-5 py-2.5 text-sm font-bold">
+            العودة إلى ركن التدريب
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
   if (finished) {
     const done = session.filter((r) => r.level === text.level).slice(-list.length)
-    const avg = done.length ? Math.round(done.reduce((s, r) => s + r.score, 0) / done.length) : 0
+    const rated = done.filter((r) => r.score !== null && r.score !== undefined && Number.isFinite(Number(r.score)))
+    const avg = rated.length ? Math.round(rated.reduce((s, r) => s + Number(r.score), 0) / rated.length) : null
+    const levelLabel = level.id === 'hard' ? 'متقدم' : level.name
     return (
       <div className="h-full overflow-y-auto">
-        <div className="mx-auto w-full max-w-2xl px-4 md:px-6 py-6 md:py-10 pb-[calc(2rem+env(safe-area-inset-bottom))]">
-          <div className="anim-pop rounded-[2rem] bg-white border border-[#E9EDF9] p-6 md:p-8 text-center shadow-lift">
-            <span className="inline-flex w-16 h-16 items-center justify-center rounded-2xl bg-[#ECFDF5] text-[#10B981]">
-              <CheckCircle2 size={30} />
-            </span>
-            <h1 className="font-display t-title text-[#172554] mt-3">أتممت مستوى {level.name}!</h1>
-            <p className="t-small text-[#64748B] mt-1">{list.length} نصاً في هذا المستوى</p>
-            <div className="flex justify-center my-6">
-              <ScoreRing score={avg} size={150} label="متوسط المستوى" />
+        <div className="mx-auto w-full max-w-2xl px-4 md:px-6 py-8 pb-[calc(2.5rem+env(safe-area-inset-bottom))]">
+          <div className="anim-pop student-card rounded-3xl p-6 md:p-8 text-center space-y-5">
+            <div className="flex justify-center">
+              <FaheemMascot mood="celebrating" size={100} />
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-right">
+            <div>
+              <h1 className="font-display t-title text-[#1E293B]">أتممت مستوى {levelLabel}!</h1>
+              <p className="t-small text-[#475569] mt-1">{list.length} نصاً في هذا المستوى</p>
+            </div>
+            <div className="flex justify-center">
+              <ScoreRing score={avg} size={146} label="متوسط المستوى" />
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-right">
               {done.map((r, i) => (
-                <div key={`${r.id}-${i}`} className="rounded-2xl border border-[#EEF1FA] bg-[#FAFBFE] p-2.5">
-                  <p className="font-display font-bold t-small text-[#172554] truncate">{r.title}</p>
-                  <p className="text-[11px] text-[#64748B]">{r.score}/100</p>
+                <div key={`${r.id}-${i}`} className="rounded-2xl border border-[#E6E3FF] bg-[#F8F7FF] p-3">
+                  <p className="font-display font-bold text-sm text-[#1E293B] truncate">{r.title}</p>
+                  <p className="text-xs text-[#635BFF] font-bold tabular-nums mt-0.5">
+                    {r.score != null ? `${r.score}/100` : 'تم الحفظ'}
+                  </p>
                 </div>
               ))}
             </div>
-            <div className="mt-6 flex flex-col sm:flex-row gap-2 justify-center">
-              <button type="button" onClick={restartLevel} className="tap-44 inline-flex items-center justify-center gap-2 rounded-full bg-primary text-white px-5 py-2.5 t-small font-bold">
-                <RotateCcw size={15} /> أعد المستوى
+            <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-2">
+              <button type="button" onClick={restartLevel} className="tap-44 inline-flex items-center justify-center gap-2 rounded-2xl student-btn-primary px-5 py-3 text-sm font-bold">
+                <RotateCcw size={16} /> أعد المستوى
               </button>
-              <Link to="/student/progress" className="tap-44 inline-flex items-center justify-center gap-2 rounded-full border border-[#E2E7F6] px-5 py-2.5 t-small font-bold text-[#172554]">
-                تقاريري
+              <Link to="/student/progress" className="tap-44 inline-flex items-center justify-center gap-2 rounded-2xl bg-white border-2 border-[#E6E3FF] px-5 py-3 text-sm font-bold text-[#1E293B]">
+                تقدّمي
               </Link>
-              <Link to="/student/texts" className="tap-44 inline-flex items-center justify-center gap-2 rounded-full border border-[#E2E7F6] px-5 py-2.5 t-small font-bold text-[#172554]">
-                المكتبة <ArrowLeft size={15} />
+              <Link to="/student/texts" className="tap-44 inline-flex items-center justify-center gap-2 rounded-2xl bg-white border-2 border-[#E6E3FF] px-5 py-3 text-sm font-bold text-[#1E293B]">
+                ركن التدريب <ArrowLeft size={16} />
               </Link>
             </div>
           </div>
@@ -311,63 +935,61 @@ export default function Read() {
 
   const total = list.length
   const pct = Math.round(((indexInLevel + (status === 'result' ? 1 : 0)) / Math.max(1, total)) * 100)
+  const levelLabel = level.id === 'hard' ? 'متقدم' : level.name
+  const backLink = assignmentId ? '/student/assignments' : '/student/texts'
+  const backLabel = assignmentId ? 'واجباتي' : 'ركن التدريب'
 
-  // كلمات تحتاج تدريباً — من نتيجة المحاولة
-  const problemWords = result
-    ? diffWords(text.text, result.transcript).ops
+  const problemWords = result && result.hasTranscript
+    ? (Array.isArray(result.ops) && result.ops.length > 0
+        ? result.ops
+        : diffWords(text.text, result.transcript).ops)
         .filter((o) => o.type !== 'added' && o.type !== 'correct')
         .map((o) => o.ref)
     : []
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-3xl px-4 md:px-6 py-4 md:py-8 pb-[calc(2rem+env(safe-area-inset-bottom))]">
+      <div className="mx-auto w-full max-w-3xl px-4 md:px-6 py-4 md:py-7 pb-[calc(2.5rem+env(safe-area-inset-bottom))] space-y-5">
 
-        {/* شريط علوي */}
-        <div className="flex items-center justify-between gap-3">
-          <Link to="/student/texts" className="tap-44 inline-flex items-center gap-1.5 t-small font-bold text-[#64748B] hover:text-primary transition">
-            <ChevronRight size={18} /> المكتبة
-          </Link>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-semibold text-[#64748B]">{indexInLevel + 1} من {total}</span>
-            <span className="rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ background: level.tint, color: level.color }}>
-              {level.name}
-            </span>
+        {/* الشريط العلوي المبسط + مؤشر التقدم */}
+        <div>
+          <div className="flex items-center justify-between gap-3">
+            <Link to={backLink} className="tap-44 inline-flex items-center gap-1.5 text-sm font-bold text-[#4338E8] hover:underline whitespace-nowrap">
+              <ChevronRight size={19} /> {backLabel}
+            </Link>
+            <div className="flex items-center gap-2 text-xs font-bold text-[#475569] tabular-nums">
+              <span>{indexInLevel + 1} من {total}</span>
+              <span>·</span>
+              <span className="text-[#635BFF]">{levelLabel}</span>
+            </div>
+          </div>
+
+          <div className="mt-2 h-2.5 rounded-full bg-[#EEF0FF] overflow-hidden">
+            <div
+              className="h-full rounded-full transition-all duration-500"
+              style={{
+                width: `${Math.max(8, pct)}%`,
+                background: 'linear-gradient(90deg, #635BFF 0%, #22C55E 100%)',
+              }}
+            />
           </div>
         </div>
 
-        <div className="mt-2.5 h-2 rounded-full bg-[#E7ECFA] overflow-hidden">
-          <div
-            className="h-full rounded-full transition-all duration-500"
-            style={{ width: `${Math.max(6, pct)}%`, background: `linear-gradient(90deg, ${level.color}, #14B8A6)` }}
-          />
-        </div>
-
-        {/* بطاقة النص */}
-        <div
-          className="anim-up mt-4 rounded-[2rem] border border-[#E9EDF9] p-5 md:p-7 shadow-soft"
-          style={{ background: `linear-gradient(165deg, ${level.tint}, #FFFFFF 74%)` }}
-        >
-          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold" style={{ color: level.color }}>
-            <span>{text.title}</span>
-            <span className="w-1 h-1 rounded-full bg-current opacity-40" />
-            <span className="inline-flex items-center gap-1"><Hash size={11} /> {countWords(text.text)} كلمة</span>
-            <span className="w-1 h-1 rounded-full bg-current opacity-40" />
-            <span>مستوى {level.name} · {level.en}</span>
-            {text.topic && (<>
-              <span className="w-1 h-1 rounded-full bg-current opacity-40" />
-              <span>{text.topic}</span>
-            </>)}
+        {/* بطاقة النص والعنوان */}
+        <section className="anim-up student-card rounded-3xl p-5 md:p-7">
+          <div className="text-center mb-4">
+            <p className="text-xs font-bold text-[#635BFF]">
+              {text.topic ? `${text.topic} · ` : ''}{countWords(text.text)} كلمة · مستوى {levelLabel}
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl text-[#1E293B] mt-1">{text.title}</h1>
           </div>
 
-          {/* اختيار الوضع قبل البدء — عدد الكلمات والمستوى ظاهران قبل الاختبار */}
           {mode === null ? (
-            <div className="mt-4">
-              <div className="rounded-2xl bg-white/80 border border-[#E9EDF9] p-3 mb-4">
-                <p className="t-small text-[#64748B] leading-relaxed">
-                  هذا النص من مستوى <span className="font-bold" style={{ color: level.color }}>{level.name}</span> ({level.range})،
-                  وفيه <span className="font-bold text-[#172554]">{countWords(text.text)}</span> كلمة.
-                  ابدأ بتدريب مع الاستماع، أو اذهب مباشرة إلى الاختبار الرسمي بلا مساعدة صوتية.
+            <div className="space-y-4">
+              <div className="flex items-center gap-3 rounded-2xl bg-[#F8F7FF] border border-[#E6E3FF] p-3.5">
+                <FaheemMascot mood="waving" size={64} />
+                <p className="text-sm text-[#475569] leading-relaxed">
+                  اختر طريقة القراءة التي تناسبك الآن: تدرّب بحرّية مع الاستماع، أو سجّل قراءة رسمية ليسمعها معلمك.
                 </p>
               </div>
 
@@ -375,273 +997,234 @@ export default function Read() {
                 <button
                   type="button"
                   onClick={() => setMode('practice')}
-                  className="tap-44 rounded-2xl bg-white border-2 border-[#C7D2FE] p-4 text-right hover:border-[#4338CA] hover:shadow-soft transition active:scale-[0.99]"
+                  className="tap-44 rounded-3xl bg-white border-2 border-[#C7D2FE] p-5 text-right hover:border-[#635BFF] transition active:scale-[0.99]"
                 >
-                  <span className="inline-flex w-9 h-9 items-center justify-center rounded-xl bg-[#EEF0FF] text-[#4338CA]">
-                    <Headphones size={17} />
+                  <span className="inline-flex w-11 h-11 items-center justify-center rounded-2xl bg-[#EEF0FF] text-[#635BFF]">
+                    <Headphones size={22} />
                   </span>
-                  <p className="font-display t-sub text-[#172554] mt-2">تدريب مع الاستماع</p>
-                  <p className="t-small text-[#64748B] mt-1">اسمع النص والكلمات، وجرّب قراءتك بحرّية. لا يُحسب تقريراً رسمياً.</p>
+                  <p className="font-display text-lg text-[#1E293B] mt-3">تدرّب بنفسك</p>
+                  <p className="text-xs sm:text-sm text-[#475569] mt-1 leading-relaxed">
+                    استمع إلى النص والكلمات، وتدرّب بحرّية دون إرسال للمعلم.
+                  </p>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setMode('test')}
-                  className="tap-44 rounded-2xl bg-white border-2 border-[#FDE68A] p-4 text-right hover:border-[#F59E0B] hover:shadow-soft transition active:scale-[0.99]"
+                  className="tap-44 rounded-3xl bg-white border-2 border-[#FDE68A] p-5 text-right hover:border-[#FBBF24] transition active:scale-[0.99]"
                 >
-                  <span className="inline-flex w-9 h-9 items-center justify-center rounded-xl bg-[#FFFBEB] text-[#B45309]">
-                    <ShieldCheck size={17} />
+                  <span className="inline-flex w-11 h-11 items-center justify-center rounded-2xl bg-[#FFFBEB] text-[#B45309]">
+                    <ShieldCheck size={22} />
                   </span>
-                  <p className="font-display t-sub text-[#172554] mt-2">اختبار رسمي</p>
-                  <p className="t-small text-[#64748B] mt-1">بلا مساعدة صوتية. تُحفظ النتيجة ويظهر التقرير لمعلمك.</p>
+                  <p className="font-display text-lg text-[#1E293B] mt-3">قراءة رسمية للمعلم</p>
+                  <p className="text-xs sm:text-sm text-[#475569] mt-1 leading-relaxed">
+                    اقرأ بصوتك ليُحفظ تسجيلك وتقريرك ويصل مباشرة إلى معلمك.
+                  </p>
                 </button>
-              </div>
-
-              <div className="mt-3 rounded-2xl bg-white/80 border border-[#E9EDF9] p-3 flex items-start gap-2">
-                <Target size={14} className="text-[#0D9488] mt-0.5 shrink-0" />
-                <p className="t-small text-[#64748B] leading-relaxed">{text.tip || 'اقرأ بهدوء وقرباً من الميكروفون.'}</p>
               </div>
             </div>
           ) : (
             <>
-              <div className="mt-3 flex items-center justify-center gap-2">
-                <span
-                  className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
-                    mode === 'test' ? 'bg-[#FEF2F2] text-[#B91C1C]' : 'bg-[#EEF0FF] text-[#4338CA]'
-                  }`}
-                >
-                  {mode === 'test' ? 'اختبار رسمي' : 'وضع التدريب'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => { setMode(null); retry() }}
-                  className="text-[10px] font-bold text-[#64748B] underline"
-                >
-                  تغيير الوضع
-                </button>
-              </div>
+              {!assignmentId && (
+                <div className="mb-3 flex items-center justify-center gap-2 text-xs font-bold">
+                  <span className={mode === 'test' ? 'text-[#B45309]' : 'text-[#4338E8]'}>
+                    {mode === 'test' ? 'وضع القراءة الرسمية للمعلم' : 'وضع التدريب الحر'}
+                  </span>
+                  <span className="text-[#CBD5E1]">·</span>
+                  <button
+                    type="button"
+                    onClick={() => { setMode(null); retry() }}
+                    className="text-[#635BFF] underline"
+                  >
+                    تغيير
+                  </button>
+                </div>
+              )}
 
-              <div className="mt-4">
-                <ReadStage
-                  text={text.text}
-                  level={level}
-                  practice={mode === 'practice'}
-                  flagWords={problemWords}
-                  onError={setAudioError}
-                />
-              </div>
+              <ReadStage
+                text={text.text}
+                level={level}
+                practice={mode === 'practice'}
+                flagWords={problemWords}
+                defaultScale={gradeInfo.defaultReadScale}
+                onError={setAudioError}
+              />
 
-              {audioError && <p className="mt-2 text-[11px] text-[#B91C1C] text-center">{audioError}</p>}
+              {audioError && (
+                <p className="mt-3 text-xs font-bold text-[#DC2626] text-center">{audioError}</p>
+              )}
             </>
           )}
-        </div>
+        </section>
 
-        {/* التسجيل */}
+        {/* منطقة الميكروفون الكبيرة والتسجيل والنتيجة */}
         {mode !== null && (
-          <div className="mt-6">
+          <div>
             {status === 'idle' && (
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={startRecording}
-                  className="relative inline-flex w-24 h-24 md:w-28 md:h-28 items-center justify-center rounded-full text-white shadow-glow transition active:scale-95"
-                  style={{ background: `linear-gradient(145deg, ${level.color}, #4338CA)` }}
-                  aria-label="ابدأ التسجيل"
-                >
-                  <Mic size={34} />
-                </button>
-                <p className="mt-3 t-sub font-bold text-[#172554]">اضغط ثم اقرأ النص بصوتك</p>
-                <p className="t-small text-[#94A3B8] mt-0.5">تسجيل حتى {maxSeconds} ثانية · اقرأ بهدوء وقرباً من الميكروفون</p>
-                <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] px-2.5 py-1 text-[10px] font-bold text-[#047857]">
-                  <ShieldCheck size={11} />
-                  {speech.recognitionSupported
-                    ? 'التحليل يعمل على جهازك — بلا استهلاك رصيد'
-                    : 'التعرف على الكلام عبر خدمة سحابية على هذا المتصفح'}
+              <div className="student-card rounded-3xl p-6 text-center space-y-3">
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={startRecording}
+                    className="relative inline-flex w-28 h-28 items-center justify-center rounded-full student-btn-primary text-white transition active:scale-95"
+                    aria-label="ابدأ التسجيل"
+                  >
+                    <Mic size={42} />
+                  </button>
+                </div>
+                <p className="font-display text-xl text-[#1E293B]">اضغط الميكروفون وابدأ القراءة</p>
+                <p className="text-xs sm:text-sm text-[#64748B] tabular-nums">
+                  يمكنك التسجيل حتى {maxSeconds} ثانية بصوت واضح ومريح
                 </p>
               </div>
             )}
 
             {status === 'recording' && (
-              <div className="text-center">
+              <div className="student-card rounded-3xl p-6 text-center space-y-3 border-2 border-[#EF4444]/40">
+                <div className="flex justify-center mb-1">
+                  <FaheemMascot mood="listening" size={76} />
+                </div>
+
                 <div className="relative inline-flex items-center justify-center">
-                  <span className="rec-ring absolute w-24 h-24 md:w-28 md:h-28 rounded-full bg-[#EF4444]/25" />
-                  <span className="rec-ring-2 absolute w-24 h-24 md:w-28 md:h-28 rounded-full bg-[#EF4444]/20" />
+                  <span className="rec-ring absolute w-28 h-28 rounded-full bg-[#EF4444]/25" />
+                  <span className="rec-ring-2 absolute w-28 h-28 rounded-full bg-[#EF4444]/20" />
                   <button
                     type="button"
                     onClick={stopRecording}
-                    className="relative inline-flex w-24 h-24 md:w-28 md:h-28 items-center justify-center rounded-full bg-[#EF4444] text-white shadow-[0_24px_45px_-22px_rgba(239,68,68,0.9)] active:scale-95 transition"
-                    aria-label="أنهِ التسجيل"
+                    className="relative inline-flex w-28 h-28 items-center justify-center rounded-full bg-[#EF4444] text-white shadow-[0_18px_36px_-14px_rgba(239,68,68,0.85)] active:scale-95 transition"
+                    aria-label="إيقاف التسجيل"
                   >
-                    <Square size={28} fill="currentColor" />
+                    <Square size={32} fill="currentColor" />
                   </button>
                 </div>
-                <div className="mt-3 flex items-center justify-center gap-1.5">
-                  {[0, 1, 2, 3, 4, 5, 6].map((i) => (
-                    <span key={i} className="wave-bar w-1.5 rounded-full bg-[#EF4444]" style={{ height: 12 + (i % 4) * 6, animationDelay: `${i * 0.08}s` }} />
+
+                <div className="flex items-center justify-center gap-1.5 pt-1">
+                  {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                    <span
+                      key={i}
+                      className="wave-bar w-2 rounded-full bg-[#635BFF]"
+                      style={{ height: 14 + (i % 4) * 7, animationDelay: `${i * 0.08}s` }}
+                    />
                   ))}
                 </div>
-                <p className="mt-2 t-sub font-bold text-[#B91C1C]">جارٍ التسجيل… {seconds} ثانية</p>
-                <p className="t-small text-[#94A3B8] mt-0.5">اضغط المربع عند الانتهاء</p>
+
+                <p className="font-display text-lg text-[#DC2626] tabular-nums">
+                  فهيم يستمع إليك الآن… {seconds} ثانية
+                </p>
+                <p className="text-xs sm:text-sm text-[#475569]">
+                  اضغط المربع الأحمر عندما تنتهي من قراءة النص
+                </p>
+
                 {liveHeard && (
-                  <p className="mx-auto mt-2 max-w-sm rounded-xl bg-white border border-[#E9EDF9] px-3 py-2 t-small text-[#172554]">
-                    <span className="text-[#94A3B8]">نسمع الآن: </span>«{liveHeard}»
-                  </p>
-                )}
-                {engine === 'cloud' && (
-                  <p className="mt-1 text-[10px] text-[#B45309]">
-                    التعرف على الكلام غير متاح في هذا المتصفح — يُستخدم المسار السحابي.
+                  <p className="mx-auto max-w-md rounded-2xl bg-[#F8F7FF] border border-[#E6E3FF] px-4 py-2.5 text-sm text-[#1E293B]">
+                    «{liveHeard}»
                   </p>
                 )}
               </div>
             )}
 
             {status === 'analyzing' && (
-              <div className="text-center">
-                <span className="relative inline-flex w-24 h-24 md:w-28 md:h-28 items-center justify-center rounded-full bg-primary/10 text-primary">
-                  <Loader2 size={34} className="soft-spin" />
+              <div className="student-card rounded-3xl p-8 text-center space-y-4">
+                <div className="flex justify-center">
+                  <FaheemMascot mood="thinking" size={88} />
+                </div>
+                <span className="inline-flex w-12 h-12 items-center justify-center rounded-2xl bg-[#EEF0FF] text-[#635BFF]">
+                  <Loader2 size={26} className="soft-spin" />
                 </span>
-                <p className="mt-3 t-sub font-bold text-[#172554]">نسمع صوتك ونقارنه بالنص…</p>
-                <p className="t-small text-[#94A3B8] mt-0.5">قد يستغرق التحليل بضع ثوانٍ</p>
+                <p className="font-display text-xl text-[#1E293B]">فهيم يراجع قراءتك الآن…</p>
+                <div className="max-w-xs mx-auto space-y-2 text-right">
+                  {[
+                    'جارٍ استقبال تسجيلك الصوتي...',
+                    'جارٍ التعرف على الكلمات...',
+                    'جارٍ تحليل مهارات القراءة...',
+                    'جارٍ إعداد تقريرك التعليمي...',
+                    'جارٍ حفظ النتيجة...',
+                  ].map((label, idx) => (
+                    <div key={label} className={`flex items-center gap-2.5 text-xs font-bold transition ${idx <= analysisStep ? 'text-[#4338E8]' : 'text-slate-300'}`}>
+                      <span className={`w-2.5 h-2.5 rounded-full ${idx <= analysisStep ? 'bg-[#4338E8] animate-pulse' : 'bg-slate-200'}`} />
+                      <span>{label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {status === 'analysis_failed' && analysisFailure && (
+              <div className="student-card rounded-3xl p-6 md:p-8 space-y-4 border-2 border-[#FCA5A5]">
+                <div className="flex flex-col sm:flex-row items-center gap-4 text-center sm:text-right">
+                  <FaheemMascot mood="encouraging" size={84} />
+                  <div className="flex-1 space-y-1.5">
+                    <p className="inline-flex items-center gap-1.5 text-sm font-extrabold text-[#DC2626]">
+                      <AlertCircle size={17} /> لم يكتمل تحليل التسجيل الصوتي
+                    </p>
+                    <h2 className="font-display text-lg sm:text-xl text-[#1E293B]">
+                      {analysisFailure.reason}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#475569]">
+                      {analysisFailure.isSilent
+                        ? 'لم يُحفظ تقرير مكتمل أو نقاط لهذه المحاولة. تأكد من القرب من الميكروفون ثم أعد التسجيل أو حاول إعادة التحليل.'
+                        : 'لم يُحفظ تقرير غير مكتمل ولم تُحتسب نجوم مزيفة. يمكنك إعادة التحليل مباشرة دون الحاجة لإعادة القراءة.'}
+                    </p>
+                  </div>
+                </div>
+
+                {analysisFailure.audioUrl && (
+                  <div className="rounded-2xl bg-[#EEF0FF]/70 border border-[#C7D2FE] p-4">
+                    <p className="text-xs sm:text-sm font-bold text-[#4338E8] flex items-center gap-2 mb-2">
+                      <Volume2 size={16} /> تسجيلك الصوتي محفوظ — يمكنك سماعه الآن
+                    </p>
+                    <audio controls preload="metadata" src={getPlayableAudioUrl(analysisFailure.audioUrl)} className="w-full" />
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={reanalyzeAudio}
+                    className="tap-44 flex-1 inline-flex items-center justify-center gap-2 rounded-2xl student-btn-primary px-5 py-3 text-sm font-bold"
+                  >
+                    <RefreshCw size={16} /> إعادة التحليل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={retry}
+                    className="tap-44 flex-1 inline-flex items-center justify-center gap-2 rounded-2xl bg-white border-2 border-[#E6E3FF] px-5 py-3 text-sm font-bold text-[#1E293B] hover:border-[#635BFF] transition"
+                  >
+                    <RotateCcw size={16} /> إعادة التسجيل
+                  </button>
+                </div>
               </div>
             )}
 
             {status === 'result' && result && (
-              <div className="anim-up rounded-[2rem] bg-white border border-[#E9EDF9] p-5 md:p-6 shadow-soft">
-                <div className="flex flex-col sm:flex-row items-center gap-5">
-                  <ScoreRing score={result.score} size={124} label="درجة الدقة" />
-                  <div className="flex-1 min-w-0 text-center sm:text-right">
-                    <p className="text-[11px] text-[#94A3B8]">النتيجة · مستوى {level.name}</p>
-                    <p className="font-display t-section text-[#172554]">{result.verdict}</p>
-                    <p className="t-small text-[#64748B] mt-1">
-                      ما سمعه فهيم: {result.transcript ? <span className="font-bold">«{result.transcript}»</span> : 'لم يصل صوت واضح'}
-                    </p>
-                    <div className="mt-2 flex flex-wrap items-center justify-center sm:justify-start gap-2">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] px-2 py-0.5 text-[10px] font-bold text-[#047857]">
-                        <Sparkles size={11} /> تحليل آلي فوري
-                      </span>
-                      {mode === 'practice' && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#EEF0FF] px-2 py-0.5 text-[10px] font-bold text-[#4338CA]">
-                          <Headphones size={11} /> تدريب
-                        </span>
-                      )}
-                      {saveState === 'saved' && <StatusBadge status="draft" />}
-                      {saveState === 'failed' && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#FEF2F2] px-2 py-0.5 text-[10px] font-bold text-[#B91C1C]">
-                          <AlertCircle size={11} /> لم يُحفظ التقرير
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-5 pt-4 border-t border-[#EEF1FA]">
-                  <div className="flex items-center gap-2 mb-2">
-                    <Ear size={15} className="text-[#0D9488]" />
-                    <p className="t-small font-bold text-[#172554]">مراجعة القراءة كلمة بكلمة</p>
-                  </div>
-                  <WordDiff
-                    reference={text.text}
-                    heard={result.transcript}
-                    letters={result.letters}
-                    practice={mode === 'practice'}
-                    onListen={speakWord}
-                  />
-                </div>
-
-                {problemWords.length > 0 && (
-                  <div className="mt-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] p-3">
-                    <p className="t-small font-bold text-[#78350F] inline-flex items-center gap-1.5">
-                      <Sparkles size={13} /> كلمات تحتاج تدريباً
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {Array.from(new Set(problemWords)).slice(0, 10).map((w) => (
-                        <button
-                          key={w}
-                          type="button"
-                          onClick={() => (mode === 'practice' ? speakWord(w) : null)}
-                          disabled={mode !== 'practice'}
-                          className="font-reading text-xl rounded-lg bg-white border border-[#FDE68A] px-2.5 py-0.5 text-[#78350F] active:scale-95 transition disabled:opacity-70"
-                        >
-                          {w}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="text-[10px] text-[#92400E] mt-1.5">
-                      {mode === 'practice' ? 'اضغط الكلمة لسماع نطقها الصحيح.' : 'في وضع التدريب يمكنك سماع نطق كل كلمة.'}
-                    </p>
-                  </div>
-                )}
-
-                {result.letters?.length > 0 && (
-                  <div className="mt-4 pt-4 border-t border-[#EEF1FA]">
-                    <p className="t-small font-bold text-[#172554] mb-3 text-center">الحروف ومخارجها</p>
-                    <LetterChips target={text.text} letters={result.letters} />
-                  </div>
-                )}
-
-                {result.notes?.length > 0 && (
-                  <ul className="mt-4 space-y-1.5">
-                    {result.notes.map((n, i) => (
-                      <li key={i} className="flex gap-2 t-small text-[#172554]">
-                        <span className="text-primary/50 mt-0.5">•</span>
-                        <span>{n}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                {result.tip && (
-                  <div className="mt-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] p-3 flex items-start gap-2">
-                    <Lightbulb size={16} className="text-[#B45309] mt-0.5 shrink-0" />
-                    <p className="t-small text-[#78350F]">{result.tip}</p>
-                  </div>
-                )}
-
-                {!signedIn && (
-                  <button
-                    type="button"
-                    onClick={() => navigate('/login')}
-                    className="tap-44 mt-4 w-full inline-flex items-center justify-center gap-2 rounded-2xl border border-dashed border-primary/35 bg-primary/[0.04] px-3 py-2.5 t-small font-bold text-primary"
-                  >
-                    <LogIn size={14} /> ادخل باسمك ورمز معلمك ليُحفظ التقرير ويصل إليه
-                  </button>
-                )}
-
-                <div className="mt-5 flex flex-col sm:flex-row gap-2">
-                  <button
-                    type="button"
-                    onClick={retry}
-                    className="tap-44 flex-1 inline-flex items-center justify-center gap-2 rounded-full border border-[#E2E7F6] px-5 py-3 t-btn font-bold text-[#172554] hover:bg-[#F7F9FF] transition"
-                  >
-                    <RotateCcw size={15} /> أعد المحاولة
-                  </button>
-                  <button
-                    type="button"
-                    onClick={next}
-                    className="tap-44 flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-primary text-white px-5 py-3 t-btn font-bold hover:bg-[#3A30B4] transition"
-                  >
-                    {indexInLevel + 1 >= total ? 'إنهاء المستوى' : 'النص التالي'}
-                    <ChevronRight size={16} className="rotate-180" />
-                  </button>
-                </div>
-              </div>
+              <ReadingResultView
+                text={text}
+                level={level}
+                mode={mode}
+                assignmentId={assignmentId}
+                result={result}
+                previewAudioUrl={previewAudioUrl}
+                problemWords={problemWords}
+                saveState={saveState}
+                signedIn={signedIn}
+                studentName={user?.displayName || ''}
+                isTeacherPreview={isTeacher}
+                isLastInLevel={indexInLevel + 1 >= total}
+                onRetry={retry}
+                onRetrySave={retrySave}
+                onNext={next}
+                onSpeakWord={speakWord}
+                onGoLogin={() => navigate('/login')}
+              />
             )}
 
             {error && (
-              <p className="mt-3 text-center t-small font-semibold text-[#B91C1C] flex items-center justify-center gap-1.5">
-                <AlertCircle size={13} /> {error}
-              </p>
+              <div className="mt-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-center text-sm font-bold text-[#DC2626] flex items-center justify-center gap-2">
+                <AlertCircle size={17} /> {error}
+              </div>
             )}
           </div>
         )}
-
-        <div className="mt-8 rounded-2xl bg-white/60 border border-[#E9EDF9] p-3 flex items-start gap-2">
-          <GraduationCap size={15} className="text-[#4338CA] mt-0.5 shrink-0" />
-          <p className="text-[11px] text-[#64748B] leading-relaxed">
-            التقييم آلي فوري: يتعرف جهازك على ما تقرأه ثم يقارنه بالنص كلمة بكلمة وحرفاً بحرف.
-            مراجعة المعلم هي التي تعتمد التقرير نهائياً. اقرأ في مكان هادئ وقريب من الميكروفون.
-          </p>
-        </div>
       </div>
     </div>
   )

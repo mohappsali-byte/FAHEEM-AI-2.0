@@ -4,6 +4,7 @@ import { db } from './lib/db'
 import { auth } from './lib/auth'
 import { team } from './lib/team'
 import { useLiveShared } from './lib/useLive'
+import { useAuth } from './hooks/useAuth'
 import { CLASS_GROUP, currentStudent } from './attempts'
 import { levelOf } from './curriculum'
 
@@ -87,13 +88,25 @@ export async function addStudent({ name, grade, level = 'easy', note = '', phone
   })
 
   let ready = false
+  let secretErr = null
   try {
     ready = await db.setSecret(ROSTER, code, 'code', code)
-  } catch {
+  } catch (err) {
     ready = false
+    secretErr = err
   }
   if (!ready) {
     try { await db.deleteShared(ROSTER, code) } catch { /* لا شيء */ }
+    if (
+      secretErr &&
+      (secretErr.status === 401 ||
+        secretErr.status === 403 ||
+        ['AUTH_REQUIRED', 'NO_AUTH', 'SESSION_ENDED', 'FORBIDDEN', 'PERMISSION_DENIED'].includes(
+          String(secretErr.code || '').toUpperCase(),
+        ))
+    ) {
+      throw secretErr
+    }
     const err = new Error('تعذّر إنشاء رمز انضمام لهذا الطالب. حاول مرة أخرى.')
     err.code = 'NO_CODE'
     throw err
@@ -126,18 +139,37 @@ export async function addStudents(list = []) {
 
   const added = []
   let failed = 0
+  let authErr = null
   for (const row of rows) {
     let ready = false
     try {
       ready = await db.setSecret(ROSTER, row.code, 'code', row.code)
-    } catch {
+    } catch (err) {
       ready = false
+      if (
+        err &&
+        (err.status === 401 ||
+          err.status === 403 ||
+          ['AUTH_REQUIRED', 'NO_AUTH', 'SESSION_ENDED', 'FORBIDDEN', 'PERMISSION_DENIED'].includes(
+            String(err.code || '').toUpperCase(),
+          ))
+      ) {
+        authErr = err
+      }
     }
     if (ready) {
       added.push(row)
     } else {
       failed += 1
       try { await db.deleteShared(ROSTER, row.code) } catch { /* لا شيء */ }
+      if (authErr && added.length === 0) {
+        for (const rem of rows) {
+          if (rem.code !== row.code) {
+            try { await db.deleteShared(ROSTER, rem.code) } catch { /* لا شيء */ }
+          }
+        }
+        throw authErr
+      }
     }
   }
 
@@ -169,39 +201,73 @@ function enrollmentId(studentId) {
   return `stu:${studentId}`
 }
 
+function requireStudentActor() {
+  const user = auth.getCurrentUser()
+  const me = currentStudent()
+  if (!user || !me) {
+    const err = new Error('سجّل الدخول أولاً بحسابك.')
+    err.code = 'NO_AUTH'
+    err.say = err.message
+    throw err
+  }
+  if (user.kind === 'teacher' || auth.isAppOwner()) {
+    const err = new Error('أنت تتصفح بحساب المعلم. لإرسال طلب انضمام، استخدم حساب طالب.')
+    err.code = 'TEACHER_PREVIEW'
+    err.say = err.message
+    throw err
+  }
+  return { user, me }
+}
+
 /**
  * طلب الانضمام بلا رمز.
  * الطالب يدخل بحسابه الشخصي، يكتب اسمه وصفّه، ويُرسل طلباً يظهر عند المعلم.
  * لا يرى الطالب الكشف ولا أكواد أحد؛ ولا يُربط بالفصل إلا بعد تحقق المعلم.
  */
 export async function requestJoinClass({ name, grade, phone = '' }) {
-  const me = currentStudent()
-  if (!me) {
-    const err = new Error('سجّل الدخول أولاً بحسابك.')
-    err.code = 'NO_AUTH'
+  const { user, me } = requireStudentActor()
+  const clean = cleanName(name) || me.name
+  const docId = enrollmentId(me.id)
+
+  const existing = await db.getShared(ENROLL, docId).catch(() => null)
+  if (existing?.status === 'linked') {
+    const err = new Error('أنت منضمّ إلى فصل معلمك بالفعل.')
+    err.code = 'ALREADY_LINKED'
+    err.say = err.message
+    throw err
+  }
+  if (existing?.status === 'requested' || existing?.status === 'pending') {
+    const err = new Error('طلبك مُرسل بالفعل وبانتظار مراجعة معلمك.')
+    err.code = 'ALREADY_REQUESTED'
+    err.say = err.message
     throw err
   }
 
-  const clean = cleanName(name) || me.name
-  const user = auth.getCurrentUser()
-
-  await db.upsertShared(
+  const now = new Date().toISOString()
+  const saved = await db.upsertShared(
     ENROLL,
     {
       status: 'requested',
       studentId: me.id,
       studentName: clean,
       studentGrade: grade || GRADES[0],
-      studentAccount: user?.email || '',
+      studentAccount: user?.handle || '',
       phone: cleanPhone(phone),
-      requestedAt: new Date().toISOString(),
-      at: new Date().toISOString(),
+      requestedAt: now,
+      at: now,
     },
-    enrollmentId(me.id),
+    docId,
     { groupId: CLASS_GROUP, visibleTo: 'creator-and-admin' }
   )
 
-  return { status: 'requested' }
+  if (!saved || !saved.id || saved.status !== 'requested') {
+    const err = new Error('تعذّر تأكيد حفظ الطلب على الخادم. تحقّق من الاتصال وحاول مرة أخرى.')
+    err.code = 'UNAVAILABLE'
+    err.say = err.message
+    throw err
+  }
+
+  return saved
 }
 
 /** إلغاء الطلب قبل التحقق */
@@ -215,10 +281,14 @@ export async function cancelRequest(id) {
  * إن لم يُتحقق الرمز تلقائياً يُسجَّل طلب ينتظر تأكيد المعلم.
  */
 export async function joinClass(rawCode) {
-  const me = currentStudent()
-  if (!me) {
-    const err = new Error('سجّل الدخول أولاً بحسابك.')
-    err.code = 'NO_AUTH'
+  const { me } = requireStudentActor()
+  const docId = enrollmentId(me.id)
+
+  const existing = await db.getShared(ENROLL, docId).catch(() => null)
+  if (existing?.status === 'linked') {
+    const err = new Error('أنت منضمّ إلى فصل معلمك بالفعل.')
+    err.code = 'ALREADY_LINKED'
+    err.say = err.message
     throw err
   }
 
@@ -226,6 +296,7 @@ export async function joinClass(rawCode) {
   if (code.length < 6) {
     const err = new Error('الرمز ستّ خانات — تأكد منه من معلمك.')
     err.code = 'BAD_CODE'
+    err.say = err.message
     throw err
   }
 
@@ -236,13 +307,15 @@ export async function joinClass(rawCode) {
     if (err?.code === 'SECRET_ATTEMPTS') {
       const e = new Error('محاولات كثيرة. انتظر دقيقة ثم أعد المحاولة.')
       e.code = 'RATE'
+      e.say = e.message
       throw e
     }
     row = null
   }
 
   if (row) {
-    await db.upsertShared(
+    const now = new Date().toISOString()
+    const saved = await db.upsertShared(
       ENROLL,
       {
         rosterId: row.id,
@@ -251,17 +324,30 @@ export async function joinClass(rawCode) {
         studentId: me.id,
         studentName: me.name,
         studentGrade: row.grade || '',
-        approvedAt: new Date().toISOString(),
-        at: new Date().toISOString(),
+        approvedAt: now,
+        at: now,
       },
-      enrollmentId(me.id),
+      docId,
       { groupId: CLASS_GROUP, visibleTo: 'creator-and-admin' }
     )
-    return { status: 'linked', student: row }
+    if (!saved || saved.status !== 'linked') {
+      const err = new Error('تعذّر تأكيد الانضمام على الخادم. حاول مرة أخرى.')
+      err.code = 'UNAVAILABLE'
+      err.say = err.message
+      throw err
+    }
+    return { status: 'linked', student: row, enrollment: saved }
+  }
+
+  if (existing?.status === 'requested' || existing?.status === 'pending') {
+    const err = new Error('لديك طلب انضمام قائم بانتظار مراجعة معلمك.')
+    err.code = 'ALREADY_REQUESTED'
+    err.say = err.message
+    throw err
   }
 
   // الرمز لم يُتحقق آلياً: نُسجّل طلباً يراجعه المعلم بنفسه
-  await db.upsertShared(
+  const saved = await db.upsertShared(
     ENROLL,
     {
       code,
@@ -270,18 +356,53 @@ export async function joinClass(rawCode) {
       studentName: me.name,
       at: new Date().toISOString(),
     },
-    enrollmentId(me.id),
+    docId,
     { groupId: CLASS_GROUP, visibleTo: 'creator-and-admin' }
   )
-  return { status: 'pending', student: null }
+  if (!saved || !saved.id) {
+    const err = new Error('تعذّر تأكيد إرسال الرمز إلى الخادم. حاول مرة أخرى.')
+    err.code = 'UNAVAILABLE'
+    err.say = err.message
+    throw err
+  }
+  return { status: 'pending', student: null, enrollment: saved }
 }
 
-export async function approveEnrollment(enrollment, rosterId) {
-  return db.updateShared(ENROLL, enrollment.id, {
+export async function approveEnrollment(enrollment, rosterId, rosterCode = '') {
+  let finalRosterId = rosterId
+  if (!finalRosterId) {
+    try {
+      const newRoster = await addStudent({
+        name: enrollment.studentName || 'طالب',
+        grade: enrollment.studentGrade || GRADES[0],
+        level: 'easy',
+        phone: enrollment.phone || '',
+      })
+      finalRosterId = newRoster.id
+      rosterCode = newRoster.code
+    } catch (err) {
+      console.error('[students] Failed to create roster record on approval:', err)
+    }
+  }
+
+  const patch = {
     status: 'linked',
-    rosterId,
+    rosterId: finalRosterId || enrollment.id,
+    linkedBy: 'request',
     approvedAt: new Date().toISOString(),
-  })
+  }
+  if (rosterCode || enrollment?.code) {
+    patch.code = normaliseCode(rosterCode || enrollment.code)
+  }
+  const updated = await db.updateShared(ENROLL, enrollment.id, patch)
+  if (enrollment?.studentId && finalRosterId) {
+    try {
+      await db.updateShared(ROSTER, finalRosterId, { accountId: enrollment.studentId })
+    } catch {
+      /* optional roster accountId backlink */
+    }
+  }
+  return updated
 }
 
 export async function rejectEnrollment(id) {
@@ -290,9 +411,11 @@ export async function rejectEnrollment(id) {
 
 /** كشف المعلم + روابط الانضمام، محدَّثان تلقائياً */
 export function useRoster(enabled = true) {
-  const roster = useLiveShared(ROSTER, { order: 'createdAt' })
-  const enrollments = useLiveShared(ENROLL)
-  if (!enabled) return { roster: [], enrollments: [], loading: false }
+  const { signedIn, isOwner } = useAuth()
+  const active = Boolean(enabled && signedIn && isOwner)
+  const roster = useLiveShared(ROSTER, { order: 'createdAt', enabled: active })
+  const enrollments = useLiveShared(ENROLL, { enabled: active })
+  if (!active) return { roster: [], enrollments: [], loading: false }
   return {
     roster: roster.data || [],
     enrollments: enrollments.data || [],
@@ -305,13 +428,20 @@ export function useRoster(enabled = true) {
  * منه (pending)، أو منضمّ (linked). نُظهر الأقوى: منضمّ ثم طلب ثم معلّق.
  */
 export function useMyEnrollment(studentId) {
-  const { data, loading } = useLiveShared(ENROLL)
-  const mine = (data || []).filter((r) => r.studentId === studentId)
+  const { signedIn, user } = useAuth()
+  const active = Boolean(
+    signedIn &&
+    user?.kind !== 'teacher' &&
+    typeof studentId === 'string' &&
+    studentId.trim()
+  )
+  const { data, loading, error, refetch } = useLiveShared(ENROLL, { enabled: active })
+  const mine = active ? (data || []).filter((r) => r.studentId === studentId) : []
   const rank = { linked: 3, requested: 2, pending: 1 }
   const best = mine.slice().sort(
     (a, b) => (rank[b.status] || 0) - (rank[a.status] || 0)
   )[0] || null
-  return { enrollment: best, mine, loading }
+  return { enrollment: best, mine, loading: active ? loading : false, error, refetch }
 }
 
 /**

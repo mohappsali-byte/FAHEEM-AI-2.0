@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Tajawal:wght@300;400;500;700;800;900&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -31,6 +31,7 @@ html {
 
   /* مقياس تكبير النص القرائي — يتحكم به الطالب */
   --read-scale: 1;
+  --student-ui-scale: 1;
 
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
@@ -42,14 +43,14 @@ html {
 html { scrollbar-width: none; }
 
 body {
-  font-family: 'Tajawal', system-ui, -apple-system, sans-serif;
+  font-family: 'Tajawal', 'Cairo', system-ui, -apple-system, sans-serif;
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
   font-size: 16px;
 }
 
 .font-display {
-  font-family: 'Tajawal', system-ui, sans-serif;
+  font-family: 'Cairo', 'Tajawal', system-ui, sans-serif;
   font-weight: 800;
   letter-spacing: 0;
 }
@@ -63,14 +64,54 @@ body {
   font-weight: 700;
 }
 
+/* ── هوية الطالب المبهجة ── */
+.student-theme {
+  --color-bg: 248 247 255;          /* #F8F7FF */
+  --color-primary: 99 91 255;       /* #635BFF */
+  --color-secondary: 67 56 232;     /* #4338E8 */
+  --ink: #1E293B;
+  --ink-soft: #475569;
+  --ok: #22C55E;
+  --gold: #FBBF24;
+  font-family: 'Tajawal', 'Cairo', system-ui, sans-serif;
+  color: #1E293B;
+  background-color: #F8F7FF;
+  background-image:
+    radial-gradient(880px 440px at 94% -6%, rgba(99, 91, 255, 0.11), transparent 62%),
+    radial-gradient(740px 440px at -8% 10%, rgba(251, 191, 36, 0.10), transparent 58%),
+    radial-gradient(620px 380px at 50% 100%, rgba(34, 197, 94, 0.07), transparent 65%);
+}
+
+.student-card {
+  background: #FFFFFF;
+  border: 1.5px solid #E6E3FF;
+  box-shadow: 0 12px 28px -18px rgba(67, 56, 232, 0.22);
+}
+
+.student-btn-primary {
+  background: linear-gradient(135deg, #635BFF 0%, #4338E8 100%);
+  color: #FFFFFF;
+  box-shadow: 0 14px 28px -14px rgba(99, 91, 255, 0.65);
+}
+.student-btn-primary:hover {
+  filter: brightness(1.04);
+}
+
+.student-scale-lg {
+  font-size: 17.5px;
+}
+.student-scale-xl {
+  font-size: 19px;
+}
+
 /* ── سلّم الأحجام المتجاوب (clamp) ── */
 .t-hero    { font-size: clamp(1.75rem, 4.6vw, 2.5rem);  line-height: 1.25; }  /* 28–40 */
 .t-title   { font-size: clamp(1.5rem, 3.4vw, 2.15rem);  line-height: 1.3;  }  /* 24–34 */
 .t-section { font-size: clamp(1.15rem, 2.2vw, 1.4rem);  line-height: 1.4;  }  /* 18–22 */
 .t-sub     { font-size: clamp(1rem, 1.7vw, 1.15rem);    line-height: 1.5;  }  /* 16–18 */
 .t-body    { font-size: clamp(0.95rem, 1.5vw, 1.05rem); line-height: 1.75; }  /* 15–17 */
-.t-small   { font-size: clamp(0.8rem, 1.2vw, 0.9rem);   line-height: 1.6;  }  /* 13–14 */
-.t-btn     { font-size: clamp(1.05rem, 1.8vw, 1.3rem);  line-height: 1.2;  }  /* 17–21 */
+.t-small   { font-size: clamp(0.82rem, 1.2vw, 0.94rem); line-height: 1.6;  }  /* 13–15 */
+.t-btn     { font-size: clamp(1.05rem, 1.8vw, 1.28rem); line-height: 1.2;  }  /* 17–21 */
 .t-stat    { font-size: clamp(1.75rem, 3.6vw, 2.5rem);  line-height: 1;    }  /* 28–40 */
 .t-nav     { font-size: clamp(0.85rem, 1.3vw, 1.05rem); line-height: 1.2;  }  /* 14–17 */
 .t-level   { font-size: clamp(1.15rem, 2.4vw, 1.6rem);  line-height: 1.3;  }  /* 18–26 */
@@ -94,7 +135,7 @@ body {
 /* الظلال */
 .shadow-soft { box-shadow: 0 18px 40px -28px rgba(23, 37, 84, 0.45); }
 .shadow-lift { box-shadow: 0 24px 55px -32px rgba(23, 37, 84, 0.40); }
-.shadow-glow { box-shadow: 0 20px 45px -22px rgba(67, 56, 202, 0.55); }
+.shadow-glow { box-shadow: 0 20px 45px -22px rgba(99, 91, 255, 0.52); }
 
 /* ── النصوص القرائية: Noto Naskh Arabic بتشكيل واضح ──
    اتصال الحروف طبيعي، بلا تباعد مصطنع، وارتفاع سطر مريح للتشكيل 1.8–2.2 */
@@ -111,7 +152,7 @@ body {
 .reading-stage {
   font-family: 'Noto Naskh Arabic', 'Tajawal', serif;
   font-size: calc(var(--read-scale, 1) * clamp(2rem, 5.4vw, 2.75rem));
-  line-height: 2.05;
+  line-height: 2.1;
   letter-spacing: 0;
   word-spacing: 0.08em;
   font-weight: 500;
@@ -121,31 +162,31 @@ body {
   display: inline-block;
   padding: 0.06em 0.22em;
   border-radius: 0.55rem;
-  transition: background-color 0.22s ease, color 0.22s ease, box-shadow 0.22s ease, transform 0.18s ease;
+  transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.16s ease;
 }
-.reading-word[data-tap='1']:hover { background: rgba(67, 56, 202, 0.08); }
+.reading-word[data-tap='1']:hover { background: rgba(99, 91, 255, 0.10); }
 .reading-word[data-active='1'] {
-  background: linear-gradient(180deg, rgba(67,56,202,0.16), rgba(20,184,166,0.18));
-  box-shadow: 0 0 0 2px rgba(67, 56, 202, 0.25) inset;
-  color: #172554;
+  background: linear-gradient(180deg, rgba(99,91,255,0.18), rgba(251,191,36,0.22));
+  box-shadow: 0 0 0 2px rgba(99, 91, 255, 0.28) inset;
+  color: #1E293B;
 }
 .reading-word[data-flag='1'] {
-  box-shadow: inset 0 -0.24em 0 rgba(245, 158, 11, 0.34);
+  box-shadow: inset 0 -0.24em 0 rgba(251, 191, 36, 0.44);
 }
 
 /* حركات */
 @keyframes fade-up {
-  from { opacity: 0; transform: translateY(16px); }
+  from { opacity: 0; transform: translateY(14px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.anim-up { animation: fade-up 0.55s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.anim-up { animation: fade-up 0.42s cubic-bezier(0.16, 1, 0.3, 1) both; }
 
 @keyframes pop-in {
-  0% { opacity: 0; transform: scale(0.92); }
+  0% { opacity: 0; transform: scale(0.94); }
   60% { transform: scale(1.015); }
   100% { opacity: 1; transform: scale(1); }
 }
-.anim-pop { animation: pop-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.anim-pop { animation: pop-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) both; }
 
 @keyframes rec-pulse {
   0% { transform: scale(1); opacity: 0.5; }
@@ -166,24 +207,66 @@ body {
 
 @keyframes float-slow {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-10px); }
+  50% { transform: translateY(-7px); }
 }
-.float-slow { animation: float-slow 6s ease-in-out infinite; }
+.float-slow { animation: float-slow 5s ease-in-out infinite; }
 
 @keyframes shimmer {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
 }
 .shimmer {
-  background-image: linear-gradient(90deg, rgba(67,56,202,0.06), rgba(20,184,166,0.14), rgba(67,56,202,0.06));
+  background-image: linear-gradient(90deg, rgba(99,91,255,0.06), rgba(67,56,232,0.12), rgba(99,91,255,0.06));
   background-size: 200% 100%;
   animation: shimmer 2.2s linear infinite;
 }
 
 /* لمس مريح: أزرار لا تقل عن 44px */
 .tap-44 { min-height: 44px; min-width: 44px; }
+.tabular-nums { font-variant-numeric: tabular-nums; }
 
-/* احترام تفضيل تقليل الحركة */
+.teacher-action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 20px;
+  min-height: 48px;
+  height: auto;
+  max-width: 100%;
+  line-height: 1.6;
+  font-size: 14px;
+  font-weight: 600;
+  box-sizing: border-box;
+  white-space: normal;
+  flex-shrink: 0;
+  direction: rtl;
+  text-align: center;
+}
+
+.teacher-action-button svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.teacher-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  direction: rtl;
+}
+
+
+/* احترام تفضيل تقليل الحركة (من النظام أو اختيار الطالب) */
+.reduce-motion *, .reduce-motion *::before, .reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.001ms !important;

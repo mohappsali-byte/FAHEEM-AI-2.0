@@ -1,6 +1,7 @@
 // التعرف على الكلام والنطق الصوتي داخل المتصفح
-// يعمل على جهاز المستخدم ولا يستهلك رصيد الذكاء الاصطناعي إطلاقاً.
-// يُستخدم كمسار أساسي، مع مسار سحابي احتياطي عند عدم توفر الدعم.
+// ملاحظة خصوصية وتقنية صادقة:
+// في متصفحات Chrome وEdge يعتمد Web Speech API غالباً على خدمة التعرف السحابية التابعة لمزود المتصفح (وليس محلياً 100%).
+// وإذا لم يتوفر أو فشل، لا يتم اختلاق أي نص، ويُحفظ التسجيل الصوتي للمعلم للاستماع المباشر.
 
 const RecognitionCtor =
   typeof window !== 'undefined'
@@ -11,7 +12,6 @@ function synth() {
   return typeof window !== 'undefined' && window.speechSynthesis ? window.speechSynthesis : null
 }
 
-// ── الأصوات المتاحة للنطق ──
 let voicesPromise = null
 
 function pickArabic(voices) {
@@ -47,16 +47,11 @@ function readyVoices(timeout = 1500) {
   return voicesPromise
 }
 
-/**
- * ينطق نصاً عربياً بصوت الجهاز.
- * @returns {Promise<boolean>} false إذا لم يتوفر صوت عربي على الجهاز
- */
 export async function speak(text, { rate = 1, onStart, onEnd } = {}) {
   const s = synth()
   const t = String(text || '').trim()
   if (!s || !t) return false
 
-  // إن كانت الأصوات محمّلة مسبقاً نبدأ فوراً — مهم على iOS الذي يشترط بدء النطق من لمسة المستخدم
   let voices = s.getVoices() || []
   if (!voices.length) voices = await readyVoices()
   const voice = pickArabic(voices)
@@ -97,13 +92,11 @@ export function stopSpeaking() {
   try { s.cancel() } catch {}
 }
 
-/** هل يوجد صوت عربي على الجهاز؟ يحتاج انتظار تحميل قائمة الأصوات */
 export async function hasArabicVoice() {
   const voices = await readyVoices()
   return !!pickArabic(voices)
 }
 
-/** فحص فوري بلا انتظار — يصلح داخل معالج اللمس */
 export function hasArabicVoiceSync() {
   const s = synth()
   if (!s) return false
@@ -112,15 +105,20 @@ export function hasArabicVoiceSync() {
   return !!pickArabic(voices)
 }
 
-// ── التعرف على الكلام ──
 export function recognitionSupported() {
   return !!RecognitionCtor
 }
 
-/**
- * يبدأ جلسة تعرف على الكلام العربي من الميكروفون.
- * يعيد كائناً فيه stop() و cancel() و transcript.
- */
+export function sttCapabilities() {
+  return {
+    recognitionSupported: !!RecognitionCtor,
+    isGuaranteedLocal: false,
+    privacyNotice: RecognitionCtor
+      ? 'التعرف التلقائي على الكلام يعتمد على محرك المتصفح (في Chrome/Edge قد يرسل الصوت لخادم المتصفح، ولا نرسل أي بيانات لـ Gemini).'
+      : 'التعرف التلقائي على الكلام غير مدعوم في هذا المتصفح — يُحفظ التسجيل الصوتي ليراجعه المعلم مباشرة.',
+  }
+}
+
 export function listen({ lang = 'ar-SA', onPartial, onError } = {}) {
   if (!RecognitionCtor) throw new Error('speech-unsupported')
 
@@ -165,11 +163,10 @@ export function listen({ lang = 'ar-SA', onPartial, onError } = {}) {
   rec.onerror = (event) => {
     const code = String(event?.error || '')
     lastError = code
-    // أخطاء لا معنى لإعادة المحاولة بعدها
-    if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+    if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture' || code === 'network') {
       stopped = true
       try { onError?.(code) } catch {}
-      setTimeout(finalize, 300)
+      setTimeout(finalize, 200)
     }
   }
 
@@ -179,7 +176,6 @@ export function listen({ lang = 'ar-SA', onPartial, onError } = {}) {
       finalize()
       return
     }
-    // المتصفح ينهي الجلسة عند الصمت — نعيدها لالتقاط بقية القراءة
     restarts += 1
     try {
       rec.start()
@@ -191,7 +187,6 @@ export function listen({ lang = 'ar-SA', onPartial, onError } = {}) {
   try {
     rec.start()
   } catch {
-    // قد يكون هناك جلسة سابقة عالقة
     try { rec.abort() } catch {}
     setTimeout(() => {
       try { rec.start() } catch { finalize() }
@@ -206,7 +201,7 @@ export function listen({ lang = 'ar-SA', onPartial, onError } = {}) {
       const text = current()
       try { rec.stop() } catch {}
       await Promise.race([donePromise, new Promise((r) => setTimeout(r, 1400))])
-      return { text: current() || text }
+      return { text: current() || text, error: lastError }
     },
     cancel() {
       stopped = true
@@ -223,5 +218,6 @@ export const speech = {
   hasArabicVoiceSync,
   listen,
   recognitionSupported,
+  sttCapabilities,
   synthesisSupported: () => !!synth(),
 }

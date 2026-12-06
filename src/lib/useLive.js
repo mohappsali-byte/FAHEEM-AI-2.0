@@ -78,7 +78,7 @@ function createLiveHook(selectFn, subscribeFn, shared) {
   return function useLiveData(collection, opts = {}) {
     // No limit = the whole list, up to the 1000-row single-read cap (_list-limit.js);
     // a limit is for "the newest N" only.
-    const { filters, limit = LIST_DEFAULT_LIMIT, order } = opts
+    const { filters, limit = LIST_DEFAULT_LIMIT, order, enabled = true } = opts
     const include = includeOf(opts)
     // Stable dependency: callers usually pass an inline `filters` object literal;
     // compare by value so we don't tear down + re-subscribe on every render.
@@ -108,6 +108,13 @@ function createLiveHook(selectFn, subscribeFn, shared) {
         setData([])
         setError(null)
       }
+      if (!enabled) {
+        setData([])
+        setError(null)
+        setLoading(false)
+        runRef.current = () => {}
+        return undefined
+      }
       setLoading(true)
 
       let lastRunAt = 0
@@ -131,6 +138,7 @@ function createLiveHook(selectFn, subscribeFn, shared) {
             if (p.include) shownLinks = linkedIds(rows, p.include)
           }
         } catch (e) {
+          if (e && e.name === 'AbortError') return
           if (alive) setError(e)
         } finally {
           if (alive) setLoading(false)
@@ -199,7 +207,7 @@ function createLiveHook(selectFn, subscribeFn, shared) {
         try { if (sub && sub.unsubscribe) sub.unsubscribe() } catch (e) { /* ignore */ }
         for (const s of linkedSubs) { try { if (s && s.unsubscribe) s.unsubscribe() } catch (e) { /* ignore */ } }
       }
-    }, [collection, filtersKey, includeKey, limit, order, epoch])
+    }, [collection, filtersKey, includeKey, limit, order, epoch, enabled])
 
     return { data, loading, error, refetch }
   }

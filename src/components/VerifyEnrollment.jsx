@@ -5,6 +5,7 @@ import {
   AlertCircle, MessageCircle, ShieldCheck,
 } from 'lucide-react'
 import { share } from '../lib/share'
+import { toUserErrorMessage } from '../lib/_errors'
 import {
   GRADES, addStudent, approveEnrollment, intlPhone, inviteMessage,
 } from '../students'
@@ -95,16 +96,16 @@ export function VerifyEnrollmentModal({ item, roster = [], onClose, onDone }) {
       if (mode === 'existing') {
         row = roster.find((r) => r.id === rosterId) || null
         if (!row) throw new Error('اختر طالباً من الكشف أولاً.')
-        await approveEnrollment(item, row.id)
+        await approveEnrollment(item, row.id, row.code)
       } else {
         if (!name.trim()) throw new Error('اكتب اسم الطالب.')
         row = await addStudent({ name, grade, level, phone: item.phone })
-        await approveEnrollment(item, row.id)
+        await approveEnrollment(item, row.id, row.code)
       }
       setDone({ code: row.code, name: row.name, phone: item.phone })
       onDone?.({ kind: 'ok', text: `تم التحقق من ${row.name} — رمزه ${row.code}.` })
     } catch (err) {
-      setError(err?.say || err?.message || 'تعذّر التحقق. حاول مرة أخرى.')
+      setError(toUserErrorMessage(err, 'تعذّر التحقق. حاول مرة أخرى.'))
     } finally {
       setBusy(false)
     }
@@ -199,9 +200,9 @@ export function VerifyEnrollmentModal({ item, roster = [], onClose, onDone }) {
               </button>
             </div>
 
-            {item.studentAccount && (
+            {item.studentAccount && !String(item.studentAccount).includes('@') && (
               <p className="mt-3 text-[11px] text-[#64748B]">
-                الحساب: <span className="font-mono text-[#172554]" dir="ltr">{item.studentAccount}</span>
+                اسم الدخول: <span className="font-mono text-[#172554]" dir="ltr">@{item.studentAccount}</span>
               </p>
             )}
 

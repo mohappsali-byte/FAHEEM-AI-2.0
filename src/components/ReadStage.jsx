@@ -16,6 +16,7 @@ export default function ReadStage({
   level,
   practice = true,
   flagWords = [],
+  defaultScale = 1,
   onError,
 }) {
   const words = useMemo(() => String(text).split(/\s+/).filter(Boolean), [text])
@@ -24,7 +25,8 @@ export default function ReadStage({
 
   const [scale, setScale] = useState(() => {
     const saved = typeof localStorage !== 'undefined' ? Number(localStorage.getItem(SCALE_KEY)) : NaN
-    return Number.isFinite(saved) && saved >= 0.8 && saved <= 1.6 ? saved : 1
+    if (Number.isFinite(saved) && saved >= 0.8 && saved <= 1.6) return saved
+    return Number.isFinite(defaultScale) && defaultScale >= 0.8 && defaultScale <= 1.6 ? defaultScale : 1
   })
   const [rate, setRate] = useState(1)
   const [playing, setPlaying] = useState(false)
@@ -45,7 +47,6 @@ export default function ReadStage({
     if (typeof localStorage !== 'undefined') localStorage.setItem(SCALE_KEY, String(scale))
   }, [scale])
 
-  // نجهّز أصوات الجهاز مرة واحدة عند فتح الصفحة
   useEffect(() => {
     voiceReady.current = speech.hasArabicVoice()
   }, [])
@@ -89,7 +90,6 @@ export default function ReadStage({
     resetProgress()
   }, [resetProgress])
 
-  // تمييز الكلمة أثناء التشغيل — تقديري بحسب عدد حروف كل كلمة
   const startEstimate = useCallback(() => {
     clearEstimate()
     const perUnit = 120 / (Number(rate) || 1)
@@ -172,68 +172,64 @@ export default function ReadStage({
   }
 
   const pct = Math.round(scale * 100)
+  const levelLabel = level?.id === 'hard' ? 'متقدم' : level?.name || 'سهل'
 
   return (
     <div>
+      {/* شريط التحكم في حجم الخط وعدد الكلمات */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span
-            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold"
-            style={{ background: level?.tint, color: level?.color }}
-          >
-            {level?.name} · {level?.en}
-          </span>
-          <span className="rounded-full bg-white/80 border border-[#E9EDF9] px-2.5 py-1 text-[11px] font-bold text-[#64748B]">
-            {words.length} كلمة
-          </span>
-        </div>
+        <span className="text-xs font-extrabold text-[#4338E8] tabular-nums">
+          مستوى {levelLabel} · {words.length} كلمة
+        </span>
 
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setScale((s) => Math.max(0.8, Math.round((s - 0.1) * 10) / 10))}
             disabled={scale <= 0.8}
-            className="tap-44 w-10 h-10 rounded-xl bg-white border border-[#E2E7F6] text-[#4338CA] flex items-center justify-center disabled:opacity-40 active:scale-95 transition"
+            className="tap-44 w-11 h-11 rounded-2xl bg-white border-2 border-[#E6E3FF] text-[#635BFF] flex items-center justify-center disabled:opacity-40 active:scale-95 transition"
             aria-label="تصغير النص"
+            title="تصغير النص"
           >
-            <ZoomOut size={17} />
+            <ZoomOut size={18} />
           </button>
-          <span className="text-[10px] font-bold text-[#94A3B8] w-8 text-center">{pct}%</span>
+          <span className="text-xs font-bold text-[#475569] w-11 text-center tabular-nums">{pct}%</span>
           <button
             type="button"
             onClick={() => setScale((s) => Math.min(1.6, Math.round((s + 0.1) * 10) / 10))}
             disabled={scale >= 1.6}
-            className="tap-44 w-10 h-10 rounded-xl bg-white border border-[#E2E7F6] text-[#4338CA] flex items-center justify-center disabled:opacity-40 active:scale-95 transition"
+            className="tap-44 w-11 h-11 rounded-2xl bg-white border-2 border-[#E6E3FF] text-[#635BFF] flex items-center justify-center disabled:opacity-40 active:scale-95 transition"
             aria-label="تكبير النص"
+            title="تكبير النص"
           >
-            <ZoomIn size={17} />
+            <ZoomIn size={18} />
           </button>
         </div>
       </div>
 
-      {/* لوحة الاستماع — التدريب فقط */}
+      {/* لوحة الاستماع في وضع التدريب الذاتي */}
       {practice ? (
-        <div className="mt-3 rounded-2xl bg-white/85 border border-[#E9EDF9] p-2.5">
+        <div className="mt-3 rounded-2xl bg-[#F8F7FF] border border-[#E6E3FF] p-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={playAll}
-              className="tap-44 inline-flex items-center gap-2 rounded-xl bg-[#4338CA] text-white px-3.5 py-2 t-small font-bold active:scale-[0.98] transition"
+              className="tap-44 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-4 py-2.5 text-sm font-bold active:scale-[0.98] transition whitespace-nowrap"
             >
-              {playing ? <Pause size={15} /> : <Play size={15} />}
-              {playing ? 'إيقاف مؤقت' : 'استمع للنص كاملاً'}
+              {playing ? <Pause size={16} /> : <Play size={16} />}
+              {playing ? 'إيقاف مؤقت' : 'استمع للنص'}
             </button>
 
-            <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F7FF] border border-[#E9EDF9] px-2 py-1.5">
-              <Gauge size={13} className="text-[#0D9488]" />
-              <span className="text-[11px] text-[#64748B]">السرعة</span>
+            <div className="inline-flex items-center gap-1 rounded-2xl bg-white border border-[#E6E3FF] px-2.5 py-1.5">
+              <Gauge size={14} className="text-[#635BFF]" />
+              <span className="text-xs font-bold text-[#64748B]">السرعة</span>
               {RATES.map((r) => (
                 <button
                   key={r}
                   type="button"
                   onClick={() => setRate(r)}
-                  className={`rounded-lg px-2 py-0.5 text-[11px] font-bold transition ${
-                    rate === r ? 'bg-[#0D9488] text-white' : 'text-[#64748B] hover:bg-white'
+                  className={`rounded-xl px-2.5 py-1 text-xs font-bold tabular-nums transition ${
+                    rate === r ? 'bg-[#635BFF] text-white' : 'text-[#475569] hover:bg-[#EEF0FF]'
                   }`}
                 >
                   {r}×
@@ -241,32 +237,35 @@ export default function ReadStage({
               ))}
             </div>
 
-            <span className="inline-flex items-center gap-1 text-[10px] text-[#94A3B8] mr-auto">
-              <Headphones size={12} /> اضغط أي كلمة لسماعها
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] mr-auto">
+              <Headphones size={14} className="text-[#635BFF]" /> اضغط أي كلمة لسماع نطقها
             </span>
           </div>
 
           {playing && (
-            <div className="mt-2 h-1.5 rounded-full bg-[#EEF1FA] overflow-hidden">
+            <div className="mt-2.5 h-2 rounded-full bg-[#EEF0FF] overflow-hidden">
               <div
-                className="h-full rounded-full bg-gradient-to-l from-[#4338CA] to-[#14B8A6]"
-                style={{ width: `${Math.round(progress * 100)}%`, transition: 'width 0.25s linear' }}
+                className="h-full rounded-full bg-gradient-to-l from-[#635BFF] to-[#22C55E]"
+                style={{ width: `${Math.round(progress * 100)}%`, transition: 'width 0.2s linear' }}
               />
             </div>
           )}
         </div>
       ) : (
-        <div className="mt-3 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 flex items-center gap-2">
-          <VolumeX size={14} className="text-[#B91C1C] shrink-0" />
-          <p className="text-[11px] font-bold text-[#B91C1C]">
-            الاختبار الرسمي — المساعدة الصوتية معطّلة حتى تكون النتيجة صادقة.
+        <div className="mt-3 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] px-3.5 py-2.5 flex items-center gap-2">
+          <VolumeX size={16} className="text-[#B45309] shrink-0" />
+          <p className="text-xs sm:text-sm font-bold text-[#92400E]">
+            واجب رسمي — اقرأ النص بصوتك دون مساعدة صوتية ليقيّم معلمك قراءتك بدقة.
           </p>
         </div>
       )}
 
-      {/* ساحة النص */}
-      <div className="mt-4 rounded-3xl bg-white border border-[#E9EDF9] p-4 md:p-6">
-        <div className="reading-stage flex flex-wrap gap-x-1 gap-y-1 justify-center text-center text-[#172554]" style={{ '--read-scale': scale }}>
+      {/* ساحة النص المشكول الكبير */}
+      <div className="mt-4 rounded-3xl bg-white border-2 border-[#E6E3FF] p-5 md:p-7 shadow-soft">
+        <div
+          className="reading-stage flex flex-wrap gap-x-1.5 gap-y-2 justify-center text-center text-[#1E293B]"
+          style={{ '--read-scale': scale }}
+        >
           {words.map((w, i) => {
             const clean = stripDiacritics(w).replace(/[^\u0621-\u064A]/g, '')
             const flagged = flagSet.size > 0 && clean && flagSet.has(clean)
@@ -290,8 +289,8 @@ export default function ReadStage({
       </div>
 
       {practice && (
-        <p className="mt-2 text-center text-[10px] text-[#94A3B8] inline-flex items-center gap-1 w-full justify-center">
-          <Volume2 size={11} /> تمييز الكلمة أثناء التشغيل تقديري بحسب طول الكلمة في الصوت.
+        <p className="mt-2 text-center text-xs text-[#64748B] inline-flex items-center gap-1.5 w-full justify-center">
+          <Volume2 size={13} className="text-[#635BFF]" /> اضغط على أي كلمة لتستمع إلى نطقها بوضوح.
         </p>
       )}
     </div>

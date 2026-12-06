@@ -61,7 +61,7 @@ export default function Privacy() {
         </div>
 
         <p className="mt-6 text-[11px] text-[#94A3B8] leading-relaxed">
-          لأي استفسار عن البيانات أو حذفها، تواصل معنا على support@whacka.app
+          لأي استفسار عن البيانات أو طلب حذفها، يمكنك التواصل مع معلم الفصل أو إدارة المنصة التعليمية.
         </p>
       </main>
     </div>

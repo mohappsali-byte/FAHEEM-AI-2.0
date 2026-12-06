@@ -1,0 +1,616 @@
+{
+  "entities": {
+    "ConnectionPing": {
+      "title": "ConnectionPing",
+      "description": "Read-only health probe document for verifying Firestore connectivity.",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "Connectivity indicator."
+        }
+      }
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Verified teacher/admin identity record authorizing class management.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 200,
+          "description": "Verified teacher email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["teacher", "owner"],
+          "description": "Administrative role."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Teacher display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["email", "role", "displayName", "createdAt", "updatedAt"]
+    },
+    "ReadingText": {
+      "title": "ReadingText",
+      "description": "Vocalized Arabic curriculum passage managed by the teacher.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Passage title."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 2000,
+          "description": "Full vocalized Arabic text."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["easy", "medium", "hard"],
+          "description": "Difficulty tier identifier."
+        },
+        "levelName": {
+          "type": "string",
+          "enum": ["سهل", "متوسط", "صعب"],
+          "description": "Arabic difficulty tier label."
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Passage topic category."
+        },
+        "tip": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Pronunciation guidance tip."
+        },
+        "words": {
+          "type": "integer",
+          "description": "Computed Arabic word count matching tier bounds."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether passage is publicly visible."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator Firebase UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["title", "text", "level", "levelName", "topic", "tip", "words", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StudentRoster": {
+      "title": "StudentRoster",
+      "description": "Private teacher classroom roster entry (contains student PII; strictly isolated to admins).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Student full name."
+        },
+        "grade": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Student grade level."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["easy", "medium", "hard"],
+          "description": "Assigned reading tier."
+        },
+        "levelName": {
+          "type": "string",
+          "enum": ["سهل", "متوسط", "صعب"],
+          "description": "Arabic tier label."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Teacher note."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[0-9]*$",
+          "description": "Guardian phone digits."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Active student status."
+        },
+        "handle": {
+          "type": "string",
+          "maxLength": 30,
+          "pattern": "^[a-z0-9_]*$",
+          "description": "Optional login handle."
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Linked student account identifier."
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]*$",
+          "description": "Roster join code (strictly admin-only)."
+        },
+        "at": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Display timestamp."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator Firebase UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["name", "grade", "level", "levelName", "note", "phone", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Student-to-classroom enrollment link or join request.",
+      "type": "object",
+      "properties": {
+        "rosterId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Matched roster document ID."
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]*$",
+          "description": "Classroom join code."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["requested", "pending", "linked"],
+          "description": "Verification status."
+        },
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Student account ID."
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Student display name."
+        },
+        "studentGrade": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Student grade."
+        },
+        "studentAccount": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional student account identifier."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[0-9]*$",
+          "description": "Optional guardian phone."
+        },
+        "linkedBy": {
+          "type": "string",
+          "enum": ["teacher", "code", "request"],
+          "description": "Linking origin."
+        },
+        "requestedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Request timestamp."
+        },
+        "approvedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Approval timestamp."
+        },
+        "at": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Display timestamp."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["status", "studentId", "studentName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ReadingAttempt": {
+      "title": "ReadingAttempt",
+      "description": "Student reading evaluation attempt awaiting or completing teacher review.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Student ID."
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Student name."
+        },
+        "textId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Curriculum passage ID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Passage title."
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Expected Arabic passage text."
+        },
+        "topic": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Passage topic."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["easy", "medium", "hard"],
+          "description": "Difficulty tier."
+        },
+        "levelName": {
+          "type": "string",
+          "enum": ["سهل", "متوسط", "صعب"],
+          "description": "Arabic tier label."
+        },
+        "unitId": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Unit identifier."
+        },
+        "unitName": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Unit display name."
+        },
+        "difficulty": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Difficulty label."
+        },
+        "words": {
+          "type": "integer",
+          "description": "Word count."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["practice", "test"],
+          "description": "Reading session mode."
+        },
+        "stats": {
+          "type": "object",
+          "description": "Word alignment metrics."
+        },
+        "transcript": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Captured speech transcript."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Evaluation score (0-100)."
+        },
+        "verdict": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Automated evaluation verdict label."
+        },
+        "letters": {
+          "type": "array",
+          "description": "Letter-level pronunciation analysis."
+        },
+        "notes": {
+          "type": "array",
+          "description": "Pedagogical notes generated during evaluation."
+        },
+        "tip": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Pronunciation improvement tip."
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Evaluation source."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published"],
+          "description": "Review publication status."
+        },
+        "teacherNote": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Teacher feedback note."
+        },
+        "audioUrl": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional audio reference."
+        },
+        "assignmentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Linked assignment ID when submitted for a homework task."
+        },
+        "at": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Attempt display timestamp."
+        },
+        "reviewedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Teacher review timestamp."
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Reviewing teacher UID."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["studentId", "studentName", "textId", "title", "target", "level", "levelName", "words", "mode", "transcript", "score", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ReadingAssignment": {
+      "title": "ReadingAssignment",
+      "description": "Passage assigned by the teacher to a specific student.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target student ID."
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Student display name."
+        },
+        "textId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Assigned passage ID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Passage title."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Assigned Arabic text."
+        },
+        "words": {
+          "type": "integer",
+          "description": "Word count."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["easy", "medium", "hard"],
+          "description": "Difficulty tier."
+        },
+        "levelName": {
+          "type": "string",
+          "enum": ["سهل", "متوسط", "صعب"],
+          "description": "Arabic tier label."
+        },
+        "topic": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Passage topic."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Teacher assignment note."
+        },
+        "at": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Display timestamp."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["studentId", "textId", "title", "text", "words", "level", "levelName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ReadingReport": {
+      "title": "ReadingReport",
+      "description": "Permanent Arabic oral reading evaluation report.",
+      "type": "object",
+      "properties": {
+        "attemptId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportNumber": { "type": "string", "minLength": 4, "maxLength": 48 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "grade": { "type": "string", "maxLength": 40 },
+        "textId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 5000 },
+        "transcript": { "type": "string", "maxLength": 5000 },
+        "level": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "levelName": { "type": "string", "enum": ["سهل", "متوسط", "صعب"] },
+        "mode": { "type": "string", "enum": ["practice", "test"] },
+        "score": { "type": ["integer", "null"] },
+        "autoScore": { "type": ["integer", "null"] },
+        "teacherScore": { "type": ["integer", "null"] },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "isTeacherApproved": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["attemptId", "reportNumber", "studentId", "studentName", "textId", "title", "target", "level", "levelName", "mode", "status", "isTeacherApproved", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionPing" },
+      "description": "Connectivity probe document."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Verified teacher/admin registry."
+    },
+    "/texts_easy/{textId}": {
+      "schema": { "$ref": "#/entities/ReadingText" },
+      "description": "Easy tier passages (1-11 words)."
+    },
+    "/texts_medium/{textId}": {
+      "schema": { "$ref": "#/entities/ReadingText" },
+      "description": "Medium tier passages (12-20 words)."
+    },
+    "/texts_hard/{textId}": {
+      "schema": { "$ref": "#/entities/ReadingText" },
+      "description": "Hard tier passages (21-30 words)."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRoster" },
+      "description": "Private teacher classroom roster."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Classroom enrollment links and join requests."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ReadingAttempt" },
+      "description": "Student reading attempts and teacher reviews."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/ReadingAssignment" },
+      "description": "Teacher-assigned reading passages per student."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ReadingReport" },
+      "description": "Permanent reading evaluation reports with strict practice privacy."
+    }
+  }
+}

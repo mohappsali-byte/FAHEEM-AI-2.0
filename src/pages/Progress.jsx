@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { LogIn, TrendingUp, Mic, BarChart3, Trophy, CheckCircle2, FileText } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import {
+  LogIn, TrendingUp, Mic, Trophy, CheckCircle2, FileText,
+  Sparkles, Target, ArrowLeft,
+} from 'lucide-react'
 import { db } from '../lib/db'
 import { useLiveShared } from '../lib/useLive'
 import { useAuth } from '../hooks/useAuth'
+import { computeSkillInsights, readPracticeLog } from '../gamification'
 import Chart from '../components/Chart'
 import AttemptCard from '../components/AttemptCard'
-import StatCard from '../components/StatCard'
+import { FaheemGuide } from '../components/FaheemMascot'
 
 function dayLabel(key) {
   if (!key) return ''
@@ -15,19 +19,43 @@ function dayLabel(key) {
   return `${Number(parts[2])}/${Number(parts[1])}`
 }
 
+function normalizeUnitLabel(key) {
+  return key === 'صعب' ? 'متقدم' : key
+}
+
 export default function Progress() {
-  const { signedIn, signIn } = useAuth()
-  const { data: attempts, loading } = useLiveShared('attempts', { order: '-createdAt' })
+  const navigate = useNavigate()
+  const { signedIn, user } = useAuth()
+  const isTeacher = user?.kind === 'teacher'
+  const canLoadStudentData = signedIn && !isTeacher
+  const { data: attempts, loading } = useLiveShared('attempts', { order: '-createdAt', enabled: canLoadStudentData })
 
   const [stats, setStats] = useState(null)
   const [byUnit, setByUnit] = useState([])
   const [byDay, setByDay] = useState([])
-
-  const newestId = attempts?.[0]?.id
-  const newestCount = attempts?.length
+  const [practiceLog, setPracticeLog] = useState(() => (canLoadStudentData ? readPracticeLog(user?.id) : []))
 
   useEffect(() => {
-    if (!signedIn) return
+    if (!canLoadStudentData) {
+      setPracticeLog([])
+      return undefined
+    }
+    const sync = () => setPracticeLog(readPracticeLog(user?.id))
+    sync()
+    window.addEventListener('faheem:practice-updated', sync)
+    return () => window.removeEventListener('faheem:practice-updated', sync)
+  }, [canLoadStudentData, user?.id])
+
+  const newestId = canLoadStudentData ? attempts?.[0]?.id : undefined
+  const newestCount = canLoadStudentData ? attempts?.length : 0
+
+  useEffect(() => {
+    if (!canLoadStudentData) {
+      setStats({ count: 0, avg: 0, best: 0, published: 0 })
+      setByUnit([])
+      setByDay([])
+      return undefined
+    }
     let alive = true
     async function load() {
       try {
@@ -39,7 +67,8 @@ export default function Progress() {
           db.countShared('attempts', { status: 'published' }),
         ])
         if (!alive) return
-        const best = (attempts || []).reduce((m, a) => Math.max(m, Number(a.score) || 0), 0)
+        const rated = (attempts || []).filter((a) => a.score !== null && a.score !== undefined && Number.isFinite(Number(a.score)))
+        const best = rated.reduce((m, a) => Math.max(m, Number(a.score)), 0)
         setStats({ count: count || 0, avg: Math.round(avg || 0), best, published: published || 0 })
         setByUnit(Array.isArray(units) ? units : [])
         setByDay(Array.isArray(days) ? days.slice(-14) : [])
@@ -49,125 +78,272 @@ export default function Progress() {
     }
     load()
     return () => { alive = false }
-  }, [signedIn, newestId, newestCount])
+  }, [canLoadStudentData, newestId, newestCount, attempts])
 
   const unitChart = useMemo(() => ({
     kind: 'hbar',
-    labels: byUnit.map((l) => l.key),
-    series: [{ name: 'متوسط الدقة', data: byUnit.map((l) => Math.round(l.value || 0)), color: '#4338CA' }],
-    options: { title: 'متوسط الدقة لكل مستوى', yMax: 100 },
+    labels: byUnit.map((l) => normalizeUnitLabel(l.key)),
+    series: [{ name: 'متوسط الدقة', data: byUnit.map((l) => Math.round(l.value || 0)), color: '#635BFF' }],
+    options: { title: 'الأداء حسب المستوى', yMax: 100 },
   }), [byUnit])
 
   const dayChart = useMemo(() => ({
     kind: 'line',
     labels: byDay.map((d) => dayLabel(d.key)),
-    series: [{ name: 'متوسط الدقة', data: byDay.map((d) => Math.round(d.value || 0)), color: '#14B8A6' }],
-    options: { title: 'تطور الدقة يوماً بيوم', yMax: 100 },
+    series: [{ name: 'متوسط الدقة', data: byDay.map((d) => Math.round(d.value || 0)), color: '#22C55E' }],
+    options: { title: 'تطوّر قراءتك عبر الأيام', yMax: 100 },
   }), [byDay])
+
+  const insights = useMemo(
+    () => computeSkillInsights(attempts || [], practiceLog),
+    [attempts, practiceLog]
+  )
 
   if (!signedIn) {
     return (
       <div className="h-full overflow-y-auto">
-        <div className="mx-auto w-full max-w-2xl px-4 md:px-6 py-10 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-10">
-          <div className="rounded-[2rem] bg-white border border-[#E9EDF9] p-8 text-center anim-up shadow-lift">
-            <span className="inline-flex w-14 h-14 items-center justify-center rounded-2xl bg-[#EEF0FF] text-[#4338CA]">
-              <TrendingUp size={26} />
-            </span>
-            <h1 className="font-display font-extrabold text-2xl text-[#172554] mt-3">تقاريرك تحتاج حساباً</h1>
-            <p className="text-sm text-[#64748B] mt-2 leading-relaxed">
-              سجّل الدخول لتُحفظ كل محاولة مع درجتها وملاحظاتها، وتتابع تقدّمك من أي جهاز.
-            </p>
-            <button
-              type="button"
-              onClick={() => signIn()}
-              className="mt-5 inline-flex items-center gap-2 rounded-full bg-primary text-white px-6 py-3 text-sm font-bold shadow-glow"
-            >
-              <LogIn size={16} /> تسجيل الدخول
-            </button>
-          </div>
+        <div className="mx-auto w-full max-w-3xl px-4 md:px-8 py-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-12">
+          <FaheemGuide
+            mood="waving"
+            title="تقارير تقدّمك"
+            message="سجّل الدخول بحسابك لترى رسومك البيانية وتطوّرك، والمهارات التي أتقنتها يوماً بعد يوم."
+            action={
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="tap-44 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-5 py-3 text-sm font-bold"
+              >
+                <LogIn size={17} /> دخول الطالب
+              </button>
+            }
+          />
         </div>
       </div>
     )
   }
 
-  const empty = !loading && stats && stats.count === 0
+  if (isTeacher) {
+    return (
+      <div className="h-full overflow-y-auto">
+        <div className="mx-auto w-full max-w-3xl px-4 md:px-8 py-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-12">
+          <FaheemGuide
+            mood="happy"
+            title="معاينة صفحة تقدّم الطالب (للقراءة فقط)"
+            message="في وضع معاينة المعلم لا تُعرض إحصائيات أو تقارير الطلاب هنا. لمتابعة تقارير الفصل ودرجات الطلاب استخدم لوحة المعلم."
+            action={
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  to="/teacher/reports"
+                  className="tap-44 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-5 py-3 text-sm font-bold"
+                >
+                  تقارير الفصل في لوحة المعلم
+                </Link>
+                <Link
+                  to="/student"
+                  className="tap-44 inline-flex items-center gap-2 rounded-2xl bg-white border border-[#C7D2FE] px-5 py-3 text-sm font-bold text-[#4338E8]"
+                >
+                  العودة للمعاينة
+                </Link>
+              </div>
+            }
+          />
+        </div>
+      </div>
+    )
+  }
+
+  const attemptList = canLoadStudentData && Array.isArray(attempts) ? attempts : []
+  const empty = !loading && stats && stats.count === 0 && practiceLog.length === 0
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-6xl px-4 md:px-8 py-5 md:py-8 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-10">
+      <div className="mx-auto w-full max-w-6xl px-4 md:px-8 py-5 md:py-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-12 space-y-5">
 
-        <header className="anim-up flex flex-wrap items-end justify-between gap-3">
+        <header className="anim-up flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-[11px] font-bold tracking-wide text-[#0D9488]">لوحة التقدّم</p>
-            <h1 className="font-display font-extrabold text-2xl md:text-4xl text-[#172554] mt-1">تقاريري</h1>
-            <p className="text-sm text-[#64748B] mt-1">كل محاولة محفوظة — اضغط أي تقرير لتفاصيل الكلمات والحروف.</p>
+            <h1 className="font-display t-title text-[#1E293B]">تقدّمي وتقاريري</h1>
+            <p className="t-small text-[#475569] mt-1">
+              شاهد كيف تتحسن قراءتك، والمهارات التي أتقنتها، والمهارات التي تحتاج إلى تدريب.
+            </p>
           </div>
-          <Link to="/student/texts" className="inline-flex items-center gap-2 rounded-full bg-primary text-white px-5 py-2.5 text-sm font-bold shadow-glow">
-            <Mic size={15} /> اقرأ الآن
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/student/reports"
+              className="tap-44 inline-flex items-center gap-2 rounded-2xl bg-[#0D9488] text-white px-5 py-2.5 text-sm font-bold whitespace-nowrap shrink-0 hover:bg-[#0F766E] transition"
+            >
+              <FileText size={16} /> سجل تقاريري
+            </Link>
+            <Link
+              to="/student/texts"
+              className="tap-44 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-5 py-2.5 text-sm font-bold whitespace-nowrap shrink-0"
+            >
+              <Mic size={16} /> تدرّب الآن
+            </Link>
+          </div>
         </header>
 
+        <FaheemGuide
+          mood={stats?.avg >= 85 ? 'celebrating' : 'happy'}
+          title="نظرة فهيم على تقدّمك"
+          message={
+            empty
+              ? 'ابدأ بأول قراءة ليظهر هنا مخطط تطوّرك والمهارات التي تتقنها.'
+              : insights.needsPractice.length > 0
+                ? `نقطة جميلة للتركيز اليوم: «${insights.needsPractice[0].label}». تدريب قصير في ركن التدريب سيرفع درجتك!`
+                : 'عمل رائع! استمر في القراءة اليومية للحفاظ على هذا المستوى المشرق.'
+          }
+        />
+
         {empty ? (
-          <div className="mt-8 rounded-[2rem] border border-dashed border-[#D9DFF0] bg-white/60 p-10 text-center">
-            <span className="inline-flex w-14 h-14 items-center justify-center rounded-2xl bg-[#EEF0FF] text-[#4338CA]">
-              <BarChart3 size={26} />
-            </span>
-            <p className="font-display font-bold text-xl mt-3 text-[#172554]">لا توجد محاولات بعد</p>
-            <p className="text-sm text-[#64748B] mt-1">ابدأ أول نص وسيظهر تقريرك هنا مباشرة.</p>
-            <Link to="/student/texts" className="mt-4 inline-block rounded-full bg-primary text-white px-5 py-2.5 text-sm font-bold">
-              ابدأ القراءة
+          <div className="student-card rounded-3xl p-10 text-center space-y-3">
+            <h2 className="font-display text-xl text-[#1E293B]">لم تبدأ رحلتك بعد</h2>
+            <p className="text-sm text-[#475569]">اختر نصاً سهلاً واقرأه بصوتك ليبدأ رسم تقدّمك.</p>
+            <Link to="/student/texts" className="tap-44 inline-flex items-center gap-2 rounded-2xl student-btn-primary px-6 py-3 text-sm font-bold">
+              ابدأ أول قراءة <ArrowLeft size={16} />
             </Link>
           </div>
         ) : (
           <>
-            <section className="mt-5 grid grid-cols-2 lg:grid-cols-4 gap-3 anim-up" style={{ animationDelay: '60ms' }}>
-              <StatCard label="عدد المحاولات" value={stats?.count ?? '—'} icon={FileText} tone="primary" />
-              <StatCard label="متوسط الدقة" value={stats ? stats.avg : '—'} suffix="/100" icon={TrendingUp} tone="teal" />
-              <StatCard label="أفضل درجة" value={stats ? stats.best : '—'} suffix="/100" icon={Trophy} tone="gold" />
-              <StatCard label="تقارير معتمدة" value={stats ? stats.published : '—'} icon={CheckCircle2} tone="green" />
+            {/* البطاقات الإحصائية الأربع */}
+            <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 anim-up" style={{ animationDelay: '60ms' }}>
+              <div className="student-card rounded-3xl p-4">
+                <FileText size={20} className="text-[#635BFF]" />
+                <p className="font-display text-2xl text-[#1E293B] mt-2 tabular-nums">
+                  {(stats?.count ?? 0) + practiceLog.length}
+                </p>
+                <p className="text-xs font-bold text-[#475569]">إجمالي القراءات</p>
+              </div>
+              <div className="student-card rounded-3xl p-4">
+                <TrendingUp size={20} className="text-[#22C55E]" />
+                <p className="font-display text-2xl text-[#1E293B] mt-2 tabular-nums">
+                  {stats ? `${stats.avg}%` : '—'}
+                </p>
+                <p className="text-xs font-bold text-[#475569]">متوسط الدقة</p>
+              </div>
+              <div className="student-card rounded-3xl p-4">
+                <Trophy size={20} className="text-[#FBBF24]" />
+                <p className="font-display text-2xl text-[#1E293B] mt-2 tabular-nums">
+                  {stats ? `${stats.best}/100` : '—'}
+                </p>
+                <p className="text-xs font-bold text-[#475569]">أفضل درجة</p>
+              </div>
+              <div className="student-card rounded-3xl p-4">
+                <CheckCircle2 size={20} className="text-[#4338E8]" />
+                <p className="font-display text-2xl text-[#1E293B] mt-2 tabular-nums">
+                  {stats ? stats.published : '—'}
+                </p>
+                <p className="text-xs font-bold text-[#475569]">تقارير معتمدة</p>
+              </div>
             </section>
 
-            <section className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4 anim-up" style={{ animationDelay: '110ms' }}>
-              <div className="rounded-3xl bg-white border border-[#E9EDF9] p-4 md:p-5 shadow-soft">
-                {byUnit.length > 1 ? (
+            {/* المهارات التي أتقنتها vs مهارات تحتاج إلى تدريب */}
+            {insights.hasData && (
+              <section className="grid lg:grid-cols-2 gap-4 anim-up" style={{ animationDelay: '90ms' }}>
+                <div className="student-card rounded-3xl p-5 space-y-3 border-2 border-[#BBF7D0]">
+                  <h2 className="font-display text-lg text-[#166534] inline-flex items-center gap-2">
+                    <Sparkles size={19} className="text-[#22C55E]" /> المهارات التي أتقنتها
+                  </h2>
+                  {insights.mastered.length === 0 ? (
+                    <p className="text-sm text-[#475569]">
+                      واصل القراءة لتصل مهاراتك إلى ٨٠٪ فأكثر وتظهر هنا!
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {insights.mastered.map((sk) => (
+                        <div key={sk.id} className="rounded-2xl bg-[#ECFDF5] p-3">
+                          <div className="flex items-center justify-between text-sm font-bold text-[#166534]">
+                            <span>{sk.label}</span>
+                            <span className="tabular-nums">{sk.avg}%</span>
+                          </div>
+                          <div className="mt-1.5 h-2 rounded-full bg-white overflow-hidden">
+                            <div className="h-full rounded-full bg-[#22C55E]" style={{ width: `${sk.avg}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="student-card rounded-3xl p-5 space-y-3 border-2 border-[#FDE68A]">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-lg text-[#92400E] inline-flex items-center gap-2">
+                      <Target size={19} className="text-[#F59E0B]" /> مهارات تحتاج إلى تدريب
+                    </h2>
+                    <Link to="/student/texts" className="text-xs font-bold text-[#635BFF] underline whitespace-nowrap">
+                      تدرّب الآن
+                    </Link>
+                  </div>
+
+                  {insights.needsPractice.length === 0 ? (
+                    <p className="text-sm text-[#166534] font-bold">
+                      ممتاز! جميع مهاراتك المقاسة في مستوى متقن حالياً.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {insights.needsPractice.map((sk) => (
+                        <div key={sk.id} className="rounded-2xl bg-[#FFFBEB] p-3">
+                          <div className="flex items-center justify-between text-sm font-bold text-[#92400E]">
+                            <span>{sk.label}</span>
+                            <span className="tabular-nums">{sk.avg}%</span>
+                          </div>
+                          <div className="mt-1.5 h-2 rounded-full bg-white overflow-hidden">
+                            <div className="h-full rounded-full bg-[#FBBF24]" style={{ width: `${Math.max(10, sk.avg)}%` }} />
+                          </div>
+                          <p className="text-xs text-[#78350F] mt-1.5">{sk.tip}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {insights.topConfusions.length > 0 && (
+                    <p className="text-xs text-[#92400E] pt-1">
+                      حروف متكررة للمراجعة: {insights.topConfusions.map((c) => c.label).join(' · ')}
+                    </p>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* الرسوم البيانية المرئية */}
+            <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 anim-up" style={{ animationDelay: '120ms' }}>
+              <div className="student-card rounded-3xl p-4 md:p-5">
+                {byUnit.length > 0 ? (
                   <Chart spec={unitChart} />
                 ) : (
-                  <div className="h-40 flex flex-col items-center justify-center text-center">
-                    <p className="text-sm text-[#64748B]">اقرأ نصاً من مستوى آخر ليظهر الرسم</p>
+                  <div className="h-44 flex flex-col items-center justify-center text-center">
+                    <p className="text-sm text-[#475569]">أرسل قراءة من مستويات مختلفة ليظهر الرسم هنا.</p>
                   </div>
                 )}
               </div>
-              <div className="rounded-3xl bg-white border border-[#E9EDF9] p-4 md:p-5 shadow-soft">
+              <div className="student-card rounded-3xl p-4 md:p-5">
                 {byDay.length > 1 ? (
                   <Chart spec={dayChart} />
                 ) : (
-                  <div className="h-40 flex flex-col items-center justify-center text-center">
-                    <p className="text-sm text-[#64748B]">تدرّب في أيام مختلفة لترى تطوّرك</p>
+                  <div className="h-44 flex flex-col items-center justify-center text-center">
+                    <p className="text-sm text-[#475569]">اقرأ في أيام مختلفة لترى خط تطوّرك الصاعد.</p>
                   </div>
                 )}
               </div>
             </section>
 
-            <section className="mt-6 anim-up" style={{ animationDelay: '160ms' }}>
-              <h2 className="font-display font-bold text-xl text-[#172554] mb-3">كل المحاولات</h2>
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-                {(attempts || []).map((a) => (
-                  <AttemptCard key={a.id} attempt={a} />
-                ))}
-              </div>
-              {attempts && attempts.length >= 1000 && (
-                <p className="mt-3 text-center text-[11px] text-[#94A3B8]">
-                  تُعرض أحدث ١٠٠٠ محاولة — والإحصاءات أعلاه محسوبة على كل محاولاتك.
-                </p>
-              )}
-            </section>
+            {/* سجل التقارير */}
+            {attemptList.length > 0 && (
+              <section className="anim-up space-y-3" style={{ animationDelay: '150ms' }}>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display t-section text-[#1E293B]">سجل القراءات المرسلة للمعلم</h2>
+                  <Link to="/student/reports" className="text-xs font-bold text-[#635BFF] inline-flex items-center gap-1 hover:underline">
+                    كل التقارير الدائمة <ArrowLeft size={14} />
+                  </Link>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {attemptList.map((a) => (
+                    <AttemptCard key={a.id} attempt={a} />
+                  ))}
+                </div>
+              </section>
+            )}
           </>
         )}
-
-        <p className="mt-8 text-[11px] text-[#94A3B8] text-center leading-relaxed max-w-2xl mx-auto">
-          التقييم آلي تقديري يعتمد على تحويل الصوت إلى نص ومقارنته بالنص المطلوب. استخدمه للتدريب
-          بجانب ملاحظة المعلم.
-        </p>
       </div>
     </div>
   )

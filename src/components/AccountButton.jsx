@@ -12,7 +12,7 @@ export function initialsOf(name = '') {
 
 export function displayNameOf(user) {
   if (!user) return ''
-  return user.displayName || (user.email ? String(user.email).split('@')[0] : 'طالب')
+  return user.displayName || user.handle || (user.kind === 'teacher' ? 'المعلم' : 'طالب')
 }
 
 export default function AccountButton({ compact = false }) {

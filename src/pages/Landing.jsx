@@ -320,7 +320,7 @@ export default function Landing() {
             <div className="mt-2.5 flex flex-col gap-1.5 text-xs text-[#64748B]">
               <Link to="/privacy" className="hover:text-[#4338CA] transition">سياسة الخصوصية</Link>
               <Link to="/privacy" className="hover:text-[#4338CA] transition">كيف نستخدم البيانات</Link>
-              <a href="mailto:support@whacka.app" className="hover:text-[#4338CA] transition">الدعم الفني</a>
+              <Link to="/privacy" className="hover:text-[#4338CA] transition">الدعم والخصوصية</Link>
             </div>
           </div>
         </div>

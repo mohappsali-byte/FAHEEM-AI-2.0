@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { LEVELS, TOPICS, countWords, levelOf, validateText, diacriticRatio } from '../curriculum'
 import { useTextLibrary, saveText, deleteText, setTextActive, countByLevel } from '../texts'
+import { toUserErrorMessage } from '../lib/_errors'
 
 const EMPTY = { id: '', prevLevel: '', title: '', text: '', level: 'easy', topic: 'المدرسة', tip: '' }
 
@@ -67,7 +68,7 @@ export default function TeacherTexts() {
     } catch (err) {
       const text = err?.code === 'INVALID_TEXT'
         ? err.message
-        : 'تعذّر حفظ النص. الخادم يرفض أي نص يخرج عن حدود مستواه.'
+        : toUserErrorMessage(err, 'تعذّر حفظ النص. تحقّق من الحدود المطلوبة وحاول مرة أخرى.')
       setMessage({ kind: 'err', text })
     } finally {
       setBusy('')
@@ -78,8 +79,8 @@ export default function TeacherTexts() {
     setBusy(t.id)
     try {
       await setTextActive({ id: t.id, level: t.level, active: t.active === false })
-    } catch {
-      setMessage({ kind: 'err', text: 'تعذّر تغيير حالة النص.' })
+    } catch (err) {
+      setMessage({ kind: 'err', text: toUserErrorMessage(err, 'تعذّر تغيير حالة النص.') })
     } finally {
       setBusy('')
     }
@@ -92,8 +93,8 @@ export default function TeacherTexts() {
       setConfirmId(null)
       if (form.id === t.id) setForm(EMPTY)
       setMessage({ kind: 'ok', text: 'حُذف النص من المكتبة.' })
-    } catch {
-      setMessage({ kind: 'err', text: 'تعذّر حذف النص.' })
+    } catch (err) {
+      setMessage({ kind: 'err', text: toUserErrorMessage(err, 'تعذّر حذف النص.') })
     } finally {
       setBusy('')
     }

@@ -1,83 +1,87 @@
 /**
- * Shared HTTP headers for all preview-template API calls.
- * Ensures consistent auth credentials across db, ai, audio, storage, etc.
+ * Shared HTTP headers for FAHEEM AI API requests.
+ * Teachers and students authenticate via server-signed HttpOnly cookies (credentials: 'include')
+ * paired with in-memory Bearer session tokens (`faheem_t.*` for teachers, `faheem.*` for students).
  */
 
-// Explicit .js extensions keep this chain importable by plain node for
-// share.test.mjs (Vite resolves both forms identically).
-import { getAppUserId } from './user.js'
-import { getPlatformToken } from './_platform-auth.js'
-import { storeGet } from './_session-store.js'
-import { sweepExpiredSession, isJwtExpired } from './_session-expiry.js'
+import { getMemoryIdentity } from './_session-store'
 
-const TOKEN_KEY = '__whacka_auth_token'
-const GATE_TOKEN_KEY = '__whacka_gate_token'
-// The anonymous device identity token minted by _supabase-token.js. Read
-// straight from storage (same key) to keep the two SDK modules' imports
-// one-way — _supabase-token.js imports getAuthHeaders from here.
-const DEVICE_TOKEN_KEY = '__whacka_device_token'
+function isStudentLogoutMarked() {
+  try {
+    if (typeof sessionStorage === 'undefined') return false
+    return (
+      sessionStorage.getItem('__faheem_logged_out') === '1' ||
+      sessionStorage.getItem('__faheem_student_logged_out') === '1'
+    )
+  } catch {
+    return false
+  }
+}
 
-/**
- * Auth headers without Content-Type — use for FormData requests
- * where the browser must set Content-Type with the boundary.
- *
- * @param {Record<string, string>} [extra] - Additional headers to merge
- * @returns {Record<string, string>}
- */
+function isOnTeacherHashRoute() {
+  try {
+    if (typeof window === 'undefined') return false
+    const h = window.location.hash || ''
+    return h.startsWith('#/teacher') || h.startsWith('#/teacher-login')
+  } catch {
+    return false
+  }
+}
+
+function readStudentStorageToken() {
+  if (isStudentLogoutMarked() || isOnTeacherHashRoute()) return null
+  try {
+    if (typeof sessionStorage === 'undefined') return null
+    const tok = sessionStorage.getItem('__faheem_sess_token')
+    return tok && tok.startsWith('faheem.') ? tok : null
+  } catch {
+    return null
+  }
+}
+
+export function getActiveSessionToken() {
+  const memUser = getMemoryIdentity()
+  if (memUser?.token) return memUser.token
+  if (memUser?.kind === 'teacher') return null
+  return readStudentStorageToken()
+}
+
+export function getTeacherAuthHeaders(extra = {}) {
+  const headers = { ...extra }
+  const memUser = getMemoryIdentity()
+  if (memUser?.kind === 'teacher' && typeof memUser.token === 'string' && memUser.token.startsWith('faheem_t.')) {
+    headers['Authorization'] = `Bearer ${memUser.token}`
+  }
+  return headers
+}
+
+export function getStudentAuthHeaders(extra = {}) {
+  const headers = { ...extra }
+  const memUser = getMemoryIdentity()
+  const sessionToken =
+    memUser?.kind === 'student' && typeof memUser.token === 'string' && memUser.token.startsWith('faheem.')
+      ? memUser.token
+      : !memUser
+        ? readStudentStorageToken()
+        : null
+
+  if (sessionToken) {
+    headers['Authorization'] = `Bearer ${sessionToken}`
+  }
+  return headers
+}
+
 export function getAuthHeaders(extra = {}) {
   const headers = { ...extra }
+  const sessionToken = getActiveSessionToken()
 
-  // An expired session is a sign-out, not a half-identity: drop it BEFORE the
-  // uid is read, so this request goes out as the guest it really is and the app
-  // hears onAuthChange(null) (see _session-expiry.js).
-  try { sweepExpiredSession() } catch {}
-
-  try {
-    const userId = getAppUserId()
-    if (userId) headers['X-Whacka-UID'] = userId
-  } catch {}
-
-  const pt = getPlatformToken()
-  if (pt && !isJwtExpired(pt)) {
-    headers['Authorization'] = `Bearer ${pt}`
-  } else {
-    const token = storeGet(TOKEN_KEY)
-    if (token) headers['Authorization'] = `Bearer ${token}`
+  if (sessionToken) {
+    headers['Authorization'] = `Bearer ${sessionToken}`
   }
-
-  const previewToken = ((typeof import.meta !== 'undefined' && import.meta.env) || {}).VITE_PREVIEW_TOKEN
-  if (previewToken) {
-    headers['X-Whacka-Preview'] = previewToken
-  }
-
-  // Private-app access gate: the device pass earned by entering the code /
-  // following the magic link. Lets every data/capability call clear the gate.
-  const gate = storeGet(GATE_TOKEN_KEY)
-  if (gate) headers['X-Whacka-Gate'] = gate
-
-  // Anonymous device identity token (visitor-identity fix 2026-10-31): proves
-  // this browser owns its device id, so a harvested id in a bare header no
-  // longer acts as the visitor. Harmless when signed in (the server reads
-  // Authorization first). Absent until the first guest-token round trip.
-  try {
-    const device = storeGet(DEVICE_TOKEN_KEY)
-    if (device) headers['X-Whacka-Device'] = device
-  } catch {}
-
-  // SDK version stamp baked at publish (src/lib/publish/sdk-stamp.ts). The
-  // guard counts requests and apps per stamp, so a client-side fix's reach
-  // across the fleet can be read off the admin Runtime page (L2 pass, 2026-09-27).
-  const sdk = ((typeof import.meta !== 'undefined' && import.meta.env) || {}).VITE_WHACKA_SDK
-  if (sdk) headers['X-Whacka-SDK'] = String(sdk).slice(0, 40)
 
   return headers
 }
 
-/**
- * Auth headers with Content-Type: application/json — use for JSON requests.
- *
- * @returns {Record<string, string>}
- */
 export function getHeaders() {
   return getAuthHeaders({ 'Content-Type': 'application/json' })
 }

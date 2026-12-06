@@ -56,7 +56,7 @@ const RL_JITTER_MS = 1000; // spread reconnect attempts so 6 devices don't sync 
 // Deliberately narrow: this cache is ONLY read on the 429 path (never on the
 // happy path, never into the micro-cache), it expires, and it is capped — a
 // fallback for a failure mode, not an offline layer.
-const LS_KEY = 'whacka:lastgood:v1';        // unscoped (identity option unset)
+const LS_KEY = 'faheem:lastgood:v1';        // unscoped (identity option unset)
 const LS_MAX_AGE_MS = 24 * 3600 * 1000; // older than a day = don't silently show it
 const LS_MAX_ENTRIES = 12;              // newest N keys only
 const LS_MAX_VALUE_CHARS = 96_000;      // skip huge single results

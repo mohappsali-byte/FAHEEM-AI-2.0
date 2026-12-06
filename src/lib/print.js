@@ -41,7 +41,6 @@
  * Without fit, tall content paginates naturally, exactly as before.
  */
 
-import { toCanvas } from './_html-to-image/index.js'
 import { releaseLeanSandbox } from './_lean-style'
 import { paperDots, pixelsToBits, escposFromBits, rawbtJobUrl, bytesToBase64, MAX_JOB_BYTES } from './_escpos'
 import { fontFaceBlocks, importRefs, resolveRef, familyNames, styleClass, faceKey, contentText, pickFacesForText, inlineFontFiles } from './_font-css'
@@ -881,6 +880,7 @@ async function renderSheetPixels(el, opts = {}) {
     const runs = drawnTextRuns(wrap)
     await settleRunFonts(runs)
     const fontEmbedCSS = await fontCssFor(wrap, { runs, loaded: loadedFaceKeys() })
+    const { toCanvas } = await import('./_html-to-image/index.js')
     const canvas = await toCanvas(wrap, {
       width: dots,
       pixelRatio: 1,

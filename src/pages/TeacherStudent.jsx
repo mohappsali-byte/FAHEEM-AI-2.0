@@ -5,13 +5,15 @@ import {
   ClipboardList, Send, Loader2, CheckCircle2, AlertCircle, Hash, Trash2,
 } from 'lucide-react'
 import { useLiveShared } from '../lib/useLive'
+import { useAuth } from '../hooks/useAuth'
 import Chart from '../components/Chart'
 import StatCard from '../components/StatCard'
 import { StatusBadge, shortDate } from '../components/AttemptCard'
 import { avgOf, bestOf, statsByLevel } from '../attempts'
-import { assignText, useAssignments, removeAssignment } from '../assignments'
+import { assignText, useAssignments, removeAssignment, isValidTargetStudentId } from '../assignments'
 import { useTextLibrary } from '../texts'
 import { LEVELS, levelOf, textsOfLevel } from '../curriculum'
+import { toUserErrorMessage } from '../lib/_errors'
 
 function dayKey(iso) {
   if (!iso) return ''
@@ -20,9 +22,14 @@ function dayKey(iso) {
 
 export default function TeacherStudent() {
   const { studentId } = useParams()
-  const { data: attempts, loading } = useLiveShared('attempts', { order: '-createdAt' })
+  const { signedIn, isOwner } = useAuth()
+  const canLoadTeacherData = Boolean(signedIn && isOwner)
+  const { data: attempts, loading } = useLiveShared('attempts', {
+    order: '-createdAt',
+    enabled: canLoadTeacherData,
+  })
   const { texts } = useTextLibrary()
-  const { assignments } = useAssignments()
+  const { assignments } = useAssignments(canLoadTeacherData ? studentId : null)
 
   const [level, setLevel] = useState('easy')
   const [textId, setTextId] = useState('')
@@ -46,10 +53,11 @@ export default function TeacherStudent() {
   const byDay = useMemo(() => {
     const map = new Map()
     for (const a of mine) {
+      if (a.score === null || a.score === undefined || !Number.isFinite(Number(a.score))) continue
       const k = dayKey(a.at || a.createdAt)
       if (!k) continue
       const row = map.get(k) || { sum: 0, n: 0 }
-      row.sum += Number(a.score) || 0
+      row.sum += Number(a.score)
       row.n += 1
       map.set(k, row)
     }
@@ -75,6 +83,10 @@ export default function TeacherStudent() {
       setMessage({ kind: 'err', text: 'اختر نصاً أولاً.' })
       return
     }
+    if (!isValidTargetStudentId(studentId)) {
+      setMessage({ kind: 'err', text: 'معرف حساب الطالب غير صالح لإسناد الواجب.' })
+      return
+    }
     setBusy('assign')
     setMessage(null)
     try {
@@ -82,8 +94,8 @@ export default function TeacherStudent() {
       setMessage({ kind: 'ok', text: `أُسند «${text.title}» إلى ${name}. يظهر في واجهته مباشرة.` })
       setNote('')
       setTextId('')
-    } catch {
-      setMessage({ kind: 'err', text: 'تعذّر إسناد النص. حاول مرة أخرى.' })
+    } catch (err) {
+      setMessage({ kind: 'err', text: toUserErrorMessage(err, 'تعذّر إسناد النص. حاول مرة أخرى.') })
     } finally {
       setBusy('')
     }
@@ -94,8 +106,8 @@ export default function TeacherStudent() {
     try {
       await removeAssignment(id)
       setMessage({ kind: 'ok', text: 'أُلغي الإسناد.' })
-    } catch {
-      setMessage({ kind: 'err', text: 'تعذّر إلغاء الإسناد.' })
+    } catch (err) {
+      setMessage({ kind: 'err', text: toUserErrorMessage(err, 'تعذّر إلغاء الإسناد.') })
     } finally {
       setBusy('')
     }
@@ -265,7 +277,12 @@ export default function TeacherStudent() {
                       to={`/teacher/review/${a.id}`}
                       className="flex items-center gap-3 rounded-2xl bg-white border border-[#E9EDF9] p-3.5 hover:border-primary/30 hover:shadow-soft transition"
                     >
-                      <span className="w-1.5 h-10 rounded-full shrink-0" style={{ background: a.score >= 85 ? '#10B981' : a.score >= 60 ? '#F59E0B' : '#EF4444' }} />
+                      <span
+                        className="w-1.5 h-10 rounded-full shrink-0"
+                        style={{
+                          background: a.score == null ? '#94A3B8' : a.score >= 85 ? '#10B981' : a.score >= 60 ? '#F59E0B' : '#EF4444',
+                        }}
+                      />
                       <div className="min-w-0 flex-1">
                         <p className="font-display font-bold t-small text-[#172554] truncate">{a.title || a.target}</p>
                         <div className="flex flex-wrap items-center gap-2 mt-1">
@@ -277,7 +294,9 @@ export default function TeacherStudent() {
                           )}
                         </div>
                       </div>
-                      <span className="shrink-0 text-[11px] font-extrabold text-[#4338CA] bg-[#EEF0FF] rounded-lg px-2 py-1">{a.score}</span>
+                      <span className="shrink-0 text-[11px] font-extrabold text-[#4338CA] bg-[#EEF0FF] rounded-lg px-2 py-1">
+                        {a.score != null ? a.score : '—'}
+                      </span>
                       <ChevronLeft size={16} className="text-[#94A3B8] shrink-0" />
                     </Link>
                   ))}

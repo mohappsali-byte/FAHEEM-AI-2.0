@@ -2,19 +2,26 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Users, FileText, TrendingUp, Clock, ChevronLeft, BarChart3, ClipboardCheck,
-  AlertCircle, CheckCircle2, Sparkles, BookPlus, Hash, UserPlus, UserCheck,
+  AlertCircle, CheckCircle2, Sparkles, BookPlus, Hash, UserPlus, UserCheck, ArrowUpRight, ShieldCheck,
 } from 'lucide-react'
 import { db } from '../lib/db'
 import { useLiveShared } from '../lib/useLive'
+import { useAuth } from '../hooks/useAuth'
 import Chart from '../components/Chart'
-import StatCard from '../components/StatCard'
-import { StatusBadge, shortDate } from '../components/AttemptCard'
+import { shortDate } from '../components/AttemptCard'
 import { groupByStudent } from '../attempts'
 import { useTextLibrary, countByLevel } from '../texts'
-import { LEVELS, levelOf } from '../curriculum'
+import { LEVELS } from '../curriculum'
+import { useTeacherProfile } from '../lib/teacherProfile'
 
 export default function TeacherDashboard() {
-  const { data: attempts, loading } = useLiveShared('attempts', { order: '-createdAt' })
+  const { signedIn, isOwner } = useAuth()
+  const canLoadTeacherData = Boolean(signedIn && isOwner)
+  const { name: teacherName } = useTeacherProfile()
+  const { data: attempts, loading } = useLiveShared('attempts', {
+    order: '-createdAt',
+    enabled: canLoadTeacherData,
+  })
   const { texts } = useTextLibrary()
   const [stats, setStats] = useState(null)
   const [byLevel, setByLevel] = useState([])
@@ -25,6 +32,11 @@ export default function TeacherDashboard() {
   const levelCounts = useMemo(() => countByLevel(texts), [texts])
 
   useEffect(() => {
+    if (!canLoadTeacherData) {
+      setStats(null)
+      setByLevel([])
+      return undefined
+    }
     let alive = true
     async function load() {
       try {
@@ -43,9 +55,9 @@ export default function TeacherDashboard() {
     }
     load()
     return () => { alive = false }
-  }, [newestId, newestCount])
+  }, [canLoadTeacherData, newestId, newestCount])
 
-  const { data: enrollments } = useLiveShared('enrollments')
+  const { data: enrollments } = useLiveShared('enrollments', { enabled: canLoadTeacherData })
   const waitingCount = useMemo(
     () => (enrollments || []).filter((e) => e.status === 'requested' || e.status === 'pending').length,
     [enrollments]
@@ -62,219 +74,282 @@ export default function TeacherDashboard() {
     return {
       kind: 'hbar',
       labels: ordered.map((o) => o.name),
-      series: [{ name: 'متوسط الدقة', data: ordered.map((o) => o.value), color: '#4338CA' }],
+      series: [{ name: 'متوسط الدقة', data: ordered.map((o) => o.value), color: '#4F46E5' }],
       options: { title: 'متوسط دقة الفصل لكل مستوى', yMax: 100 },
     }
   }, [byLevel])
 
   const hasLevelData = byLevel.some((r) => (r.value || 0) > 0)
-
   const needsHelp = useMemo(() => students.filter((s) => s.avg < 70).slice(0, 4), [students])
 
   return (
-    <div className="h-full overflow-y-auto font-admin">
-      <div className="mx-auto w-full max-w-6xl px-4 md:px-8 py-5 md:py-8 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-10">
+    <div className="h-full overflow-y-auto font-admin bg-[#F8FAFC] p-3 sm:p-6 md:p-8">
+      <div className="mx-auto w-full max-w-7xl pb-12">
 
-        <header className="anim-up flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="text-[11px] font-bold tracking-wide text-[#0D9488]">لوحة المعلم</p>
-            <h1 className="font-display t-title text-[#172554] mt-1">فصل فهيم</h1>
-            <p className="t-small text-[#64748B] mt-1">متابعة قراءات الطلاب، مراجعة التقارير، وإدارة النصوص التعليمية.</p>
+        {/* ترحيب وواجهة المعلم الفاخرة */}
+        <header className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 bg-gradient-to-r from-[#0F172A] via-[#1E293B] to-[#312E81] text-white p-6 sm:p-8 rounded-3xl shadow-xl relative overflow-hidden">
+          <div className="absolute -left-10 -bottom-10 w-64 h-64 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
+          <div className="relative z-10 max-w-2xl min-w-0">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-500/20 text-teal-300 text-xs font-bold mb-3">
+              <ShieldCheck size={14} /> لوحة تحكم المعلم الاحترافية
+            </div>
+            <h1 className="text-xl sm:text-2xl md:text-3xl font-display font-extrabold tracking-tight truncate">
+              أهلاً بك، أ. {teacherName} 👋
+            </h1>
+            <p className="text-slate-300 text-xs sm:text-sm mt-2 leading-relaxed">
+              تتابع اليوم قراءات الطلاب، وتراجع التقارير الصوتية، وتدير الواجبات ومكتبة النصوص بكل كفاءة وسلاسة.
+            </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="relative z-10 flex flex-wrap gap-2.5 w-full lg:w-auto">
             <Link
               to="/teacher/students"
-              className="tap-44 inline-flex items-center gap-2 rounded-full bg-[#0D9488] text-white px-4 py-2.5 t-small font-bold hover:bg-[#0F766E] transition"
+              className="tap-44 flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-2xl bg-[#0D9488] text-white px-4 py-3 text-xs font-bold hover:bg-[#0F766E] transition shadow-md whitespace-nowrap"
             >
-              <UserPlus size={15} /> طلابي
+              <UserPlus size={16} /> إدارة الطلاب
+            </Link>
+            <Link
+              to="/teacher/assignments"
+              className="tap-44 flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-2xl bg-[#4F46E5] text-white px-4 py-3 text-xs font-bold hover:bg-indigo-700 transition shadow-md whitespace-nowrap"
+            >
+              <ClipboardCheck size={16} /> الواجبات
             </Link>
             <Link
               to="/teacher/texts"
-              className="tap-44 inline-flex items-center gap-2 rounded-full bg-primary text-white px-4 py-2.5 t-small font-bold hover:bg-[#3A30B4] transition"
+              className="tap-44 flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-2xl bg-white/10 backdrop-blur border border-white/20 text-white px-4 py-3 text-xs font-bold hover:bg-white/25 transition whitespace-nowrap"
             >
-              <BookPlus size={15} /> إدارة النصوص
-            </Link>
-            <Link
-              to="/student/texts"
-              className="tap-44 inline-flex items-center gap-2 rounded-full bg-[#172554] text-white px-4 py-2.5 t-small font-bold hover:bg-[#0F1B3D] transition"
-            >
-              معاينة واجهة الطالب
+              <BookPlus size={16} /> النصوص
             </Link>
           </div>
         </header>
 
-        <section className="mt-5 grid grid-cols-2 lg:grid-cols-4 gap-3 anim-up" style={{ animationDelay: '60ms' }}>
-          <StatCard label="طلاب الفصل" value={students.length} icon={Users} tone="primary" hint="من لهم محاولات محفوظة" />
-          <StatCard label="عدد المحاولات" value={stats?.count ?? '—'} icon={FileText} tone="teal" hint="كل قراءات الفصل" />
-          <StatCard label="متوسط دقة الفصل" value={stats ? stats.avg : '—'} suffix="/100" icon={TrendingUp} tone="green" />
-          <StatCard label="بانتظار المراجعة" value={stats ? stats.pending : '—'} icon={Clock} tone="gold" hint="مسودات تحتاج اعتمادك" />
+        {/* البطاقات الإحصائية الفاخرة */}
+        <section className="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs hover:shadow-md transition min-w-0">
+            <div className="flex items-center justify-between">
+              <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
+                <Users size={20} />
+              </span>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">نشط</span>
+            </div>
+            <p className="text-xs font-bold text-slate-500 mt-3 sm:mt-4">طلاب الفصل</p>
+            <p className="text-2xl sm:text-3xl font-display font-extrabold text-[#0F172A] mt-1">{students.length}</p>
+            <p className="text-[11px] text-slate-400 mt-1 truncate">من لهم محاولات مسجلة</p>
+          </div>
+
+          <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs hover:shadow-md transition min-w-0">
+            <div className="flex items-center justify-between">
+              <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center font-bold">
+                <FileText size={20} />
+              </span>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">الإجمالي</span>
+            </div>
+            <p className="text-xs font-bold text-slate-500 mt-3 sm:mt-4">عدد المحاولات</p>
+            <p className="text-2xl sm:text-3xl font-display font-extrabold text-[#0F172A] mt-1">{stats?.count ?? '—'}</p>
+            <p className="text-[11px] text-slate-400 mt-1 truncate">جميع قراءات الفصل</p>
+          </div>
+
+          <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs hover:shadow-md transition min-w-0">
+            <div className="flex items-center justify-between">
+              <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
+                <TrendingUp size={20} />
+              </span>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">معدل</span>
+            </div>
+            <p className="text-xs font-bold text-slate-500 mt-3 sm:mt-4">متوسط الدقة</p>
+            <p className="text-2xl sm:text-3xl font-display font-extrabold text-[#0F172A] mt-1">
+              {stats ? stats.avg : '—'} <span className="text-xs font-normal text-slate-400">/100</span>
+            </p>
+            <p className="text-[11px] text-slate-400 mt-1 truncate">تقييم الكلمات</p>
+          </div>
+
+          <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs hover:shadow-md transition min-w-0">
+            <div className="flex items-center justify-between">
+              <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
+                <Clock size={20} />
+              </span>
+              {stats?.pending > 0 && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 animate-pulse">معلق</span>
+              )}
+            </div>
+            <p className="text-xs font-bold text-slate-500 mt-3 sm:mt-4">بانتظار المراجعة</p>
+            <p className="text-2xl sm:text-3xl font-display font-extrabold text-[#0F172A] mt-1">{stats?.pending ?? '—'}</p>
+            <p className="text-[11px] text-slate-400 mt-1 truncate">مسودات تحتاج اعتمادك</p>
+          </div>
         </section>
 
         {waitingCount > 0 && (
           <Link
             to="/teacher/students"
-            className="mt-3 flex items-center gap-3 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] p-3.5 hover:border-[#F59E0B] transition anim-up"
+            className="mt-6 flex items-center gap-3 sm:gap-4 rounded-3xl bg-amber-50/80 border border-amber-200 p-4 hover:border-amber-300 transition shadow-xs"
           >
-            <span className="w-9 h-9 rounded-xl bg-[#F59E0B] text-white flex items-center justify-center shrink-0">
-              <UserCheck size={16} />
+            <span className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <UserCheck size={18} />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="font-bold t-small text-[#92400E]">بانتظار تحققك: {waitingCount}</p>
-              <p className="text-[11px] text-[#92400E]/80 mt-0.5 leading-relaxed">
-                طالب دخل بحسابه الشخصي ويريد الانضمام إلى فصلك. تحقّق من اسمه، اربطه بسجله، ثم أرسل له رمز الانضمام.
-              </p>
+              <p className="font-bold text-xs sm:text-sm text-amber-900 truncate">طلبات انضمام جديدة تنتظر تحققك: {waitingCount}</p>
+              <p className="text-[11px] text-amber-800/80 mt-0.5 truncate">طالب دخل بحسابه الشخصي ويريد الانضمام إلى فصلك.</p>
             </div>
-            <ChevronLeft size={16} className="text-[#B45309] shrink-0" />
+            <ChevronLeft size={18} className="text-amber-700 shrink-0" />
           </Link>
         )}
 
-        {/* توزيع المكتبة على المستويات */}
-        <section className="mt-3 grid sm:grid-cols-3 gap-2 anim-up" style={{ animationDelay: '80ms' }}>
+        {/* مستويات المكتبة */}
+        <section className="mt-6 grid sm:grid-cols-3 gap-4">
           {LEVELS.map((lv) => (
             <Link
               key={lv.id}
               to="/teacher/texts"
-              className="rounded-2xl bg-white border border-[#E9EDF9] p-3 flex items-center gap-3 hover:shadow-soft transition"
+              className="rounded-3xl bg-white border border-slate-200/80 p-4 sm:p-5 flex items-center gap-4 hover:shadow-md hover:border-indigo-200 transition group"
             >
-              <span className="w-1.5 h-9 rounded-full" style={{ background: lv.color }} />
+              <span className="w-2 h-10 rounded-full shrink-0" style={{ background: lv.color }} />
               <div className="min-w-0 flex-1">
-                <p className="font-display font-bold t-small text-[#172554]">مستوى {lv.name}</p>
-                <p className="text-[11px] text-[#64748B] inline-flex items-center gap-1">
-                  <Hash size={9} /> {levelCounts[lv.id] || 0} نصاً · {lv.range}
+                <p className="font-display font-bold text-sm text-[#0F172A] group-hover:text-indigo-600 transition">مستوى {lv.name}</p>
+                <p className="text-xs text-slate-500 mt-0.5 inline-flex items-center gap-1 truncate">
+                  <Hash size={11} /> {levelCounts[lv.id] || 0} نصاً · {lv.range}
                 </p>
               </div>
-              <ChevronLeft size={15} className="text-[#94A3B8]" />
+              <ArrowUpRight size={16} className="text-slate-400 group-hover:text-indigo-600 transition shrink-0" />
             </Link>
           ))}
         </section>
 
         {loading ? (
-          <div className="mt-4 grid lg:grid-cols-[1.3fr_1fr] gap-4">
-            <div className="h-64 rounded-3xl shimmer" />
-            <div className="h-64 rounded-3xl shimmer" />
+          <div className="mt-6 grid lg:grid-cols-[1.4fr_1fr] gap-6">
+            <div className="h-80 rounded-3xl bg-white border border-slate-200 p-6 animate-pulse" />
+            <div className="h-80 rounded-3xl bg-white border border-slate-200 p-6 animate-pulse" />
           </div>
         ) : list.length === 0 ? (
-          <div className="mt-6 rounded-[2rem] border border-dashed border-[#D9DFF0] bg-white/60 p-10 text-center">
-            <span className="inline-flex w-14 h-14 items-center justify-center rounded-2xl bg-[#EEF0FF] text-[#4338CA]">
-              <ClipboardCheck size={26} />
+          <div className="mt-6 rounded-3xl border border-dashed border-slate-300 bg-white p-8 sm:p-12 text-center shadow-xs">
+            <span className="inline-flex w-16 h-16 items-center justify-center rounded-3xl bg-indigo-50 text-indigo-600">
+              <ClipboardCheck size={30} />
             </span>
-            <p className="font-display t-section mt-3 text-[#172554]">لا توجد محاولات من الطلاب بعد</p>
-            <p className="t-small text-[#64748B] mt-1 max-w-md mx-auto leading-relaxed">
-              أضف طلابك أولاً، وسلّم كل طالب رمز انضمامه. حين يقرأ الطالب نصاً وهو مسجّل الدخول بحسابه، تظهر محاولته هنا مباشرة مع تحليل الكلمات والحروف.
+            <p className="font-display text-lg font-bold text-[#0F172A] mt-4">لا توجد محاولات من الطلاب بعد</p>
+            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto leading-relaxed">
+              أضف طلابك أولاً، وسلّم كل طالب رمز انضمامه. حين يقرأ الطالب نصاً، تظهر محاولته هنا مباشرة.
             </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              <Link to="/teacher/students" className="tap-44 inline-flex items-center gap-2 rounded-full bg-primary text-white px-5 py-2.5 t-small font-bold">
-                <UserPlus size={15} /> إضافة طلاب
-              </Link>
-              <Link to="/student/texts" className="tap-44 inline-flex items-center gap-2 rounded-full bg-white border border-[#E2E7F6] text-[#172554] px-5 py-2.5 t-small font-bold">
-                تجربة القراءة كطالب
+            <div className="mt-6">
+              <Link to="/teacher/students" className="tap-44 inline-flex items-center gap-2 rounded-2xl bg-[#4F46E5] text-white px-6 py-3 text-xs font-bold shadow-md">
+                <UserPlus size={16} /> إضافة طلاب الفصل
               </Link>
             </div>
           </div>
         ) : (
           <>
-            <div className="mt-4 grid lg:grid-cols-[1.25fr_1fr] gap-4">
-              <section className="anim-up rounded-3xl bg-white border border-[#E9EDF9] p-5 shadow-soft" style={{ animationDelay: '110ms' }}>
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="font-display t-section text-[#172554] flex items-center gap-2">
-                    <Clock size={17} className="text-[#F59E0B]" /> بانتظار مراجعتك
+            <div className="mt-6 grid lg:grid-cols-[1.3fr_1fr] gap-6">
+              {/* بانتظار المراجعة */}
+              <section className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs">
+                <div className="flex items-center justify-between mb-4 gap-2 flex-wrap">
+                  <h2 className="font-display font-bold text-sm sm:text-base text-[#0F172A] flex items-center gap-2">
+                    <Clock size={18} className="text-amber-500 shrink-0" /> بانتظار مراجعتك
                   </h2>
-                  <span className="text-[11px] font-bold text-[#B45309] bg-[#FFFBEB] rounded-full px-2 py-0.5">
+                  <span className="text-xs font-bold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-full whitespace-nowrap">
                     {stats?.pending ?? 0} مسودة
                   </span>
                 </div>
 
                 {pendingList.length === 0 ? (
-                  <div className="rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] p-4 text-center">
-                    <p className="t-small font-bold text-[#047857] flex items-center justify-center gap-1.5">
-                      <CheckCircle2 size={15} /> كل التقارير مراجعة ومعتمدة
+                  <div className="rounded-2xl bg-emerald-50/80 border border-emerald-200 p-4 text-center">
+                    <p className="text-xs font-bold text-emerald-800 flex items-center justify-center gap-2">
+                      <CheckCircle2 size={16} /> كل التقارير مراجعة ومعتمدة بنجاح!
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-3">
                     {pendingList.map((a) => (
                       <Link
                         key={a.id}
                         to={`/teacher/review/${a.id}`}
-                        className="flex items-center gap-3 rounded-2xl border border-[#EEF1FA] bg-[#FAFBFE] p-3 hover:border-primary/30 hover:bg-white transition"
+                        className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50/60 p-3 hover:border-indigo-300 hover:bg-white transition group"
                       >
-                        <span className="w-1.5 h-10 rounded-full shrink-0" style={{ background: a.score >= 85 ? '#10B981' : a.score >= 60 ? '#F59E0B' : '#EF4444' }} />
+                        <span
+                          className="w-2 h-10 rounded-full shrink-0"
+                          style={{
+                            background: a.score == null ? '#94A3B8' : a.score >= 85 ? '#10B981' : a.score >= 60 ? '#F59E0B' : '#EF4444',
+                          }}
+                        />
                         <div className="min-w-0 flex-1">
-                          <p className="font-display font-bold t-small text-[#172554] truncate">{a.studentName || 'طالب'}</p>
-                          <p className="text-[11px] text-[#64748B] truncate">
+                          <p className="font-display font-bold text-xs text-[#0F172A] truncate group-hover:text-indigo-600 transition">{a.studentName || 'طالب'}</p>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">
                             {a.title} · مستوى {a.levelName || '—'} · {shortDate(a.at || a.createdAt)}
                           </p>
                         </div>
-                        <span className="shrink-0 text-[11px] font-extrabold text-[#4338CA] bg-[#EEF0FF] rounded-lg px-2 py-1">{a.score}</span>
-                        <ChevronLeft size={16} className="text-[#94A3B8] shrink-0" />
+                        <span className="shrink-0 text-xs font-extrabold text-indigo-700 bg-indigo-50 rounded-xl px-2 py-1">
+                          {a.score != null ? a.score : '—'}
+                        </span>
+                        <ChevronLeft size={16} className="text-slate-400 shrink-0" />
                       </Link>
                     ))}
                   </div>
                 )}
               </section>
 
-              <section className="anim-up rounded-3xl bg-white border border-[#E9EDF9] p-4 md:p-5 shadow-soft" style={{ animationDelay: '160ms' }}>
+              {/* الرسم البياني */}
+              <section className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-xs flex flex-col justify-center overflow-hidden">
                 {hasLevelData ? (
                   <Chart spec={levelChart} />
                 ) : (
-                  <div className="h-56 flex flex-col items-center justify-center text-center">
-                    <BarChart3 size={26} className="text-[#C3CBDD]" />
-                    <p className="t-small text-[#64748B] mt-2">لا توجد بيانات كافية للرسم بعد</p>
+                  <div className="h-64 flex flex-col items-center justify-center text-center">
+                    <BarChart3 size={32} className="text-slate-300" />
+                    <p className="text-xs text-slate-500 mt-2">لا توجد بيانات كافية للرسم بعد</p>
                   </div>
                 )}
               </section>
             </div>
 
-            <section className="mt-4 anim-up rounded-3xl bg-white border border-[#E9EDF9] shadow-soft overflow-hidden" style={{ animationDelay: '200ms' }}>
-              <div className="p-5 pb-3 flex items-center justify-between">
-                <h2 className="font-display t-section text-[#172554] flex items-center gap-2">
-                  <Users size={17} className="text-[#4338CA]" /> طلاب الفصل
+            {/* جداول الطلاب الفاخرة */}
+            <section className="mt-6 bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+              <div className="p-5 sm:p-6 border-b border-slate-100 flex items-center justify-between flex-wrap gap-2">
+                <h2 className="font-display font-bold text-sm sm:text-base text-[#0F172A] flex items-center gap-2">
+                  <Users size={18} className="text-indigo-600 shrink-0" /> كشف وتحليل طلاب الفصل
                 </h2>
-                <span className="text-[11px] text-[#94A3B8]">{students.length} طالباً</span>
+                <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-full">{students.length} طالباً</span>
               </div>
 
-              <div className="hidden md:block">
-                <table className="w-full text-right">
+              <div className="overflow-x-auto">
+                <table className="w-full text-right border-collapse min-w-[650px]">
                   <thead>
-                    <tr className="text-[11px] text-[#94A3B8] bg-[#FAFBFE]">
-                      <th className="font-semibold py-2.5 px-5">الطالب</th>
-                      <th className="font-semibold py-2.5 px-3">المحاولات</th>
-                      <th className="font-semibold py-2.5 px-3">متوسط الدقة</th>
-                      <th className="font-semibold py-2.5 px-3">أفضل درجة</th>
-                      <th className="font-semibold py-2.5 px-3">بانتظار المراجعة</th>
-                      <th className="font-semibold py-2.5 px-3">آخر نشاط</th>
-                      <th className="font-semibold py-2.5 px-5" />
+                    <tr className="text-[11px] font-bold text-slate-500 bg-slate-50/80 border-b border-slate-200">
+                      <th className="py-3.5 px-6">الطالب</th>
+                      <th className="py-3.5 px-4">المحاولات</th>
+                      <th className="py-3.5 px-4">متوسط الدقة</th>
+                      <th className="py-3.5 px-4">أفضل درجة</th>
+                      <th className="py-3.5 px-4">بانتظار المراجعة</th>
+                      <th className="py-3.5 px-4">آخر نشاط</th>
+                      <th className="py-3.5 px-6 text-left">إجراء</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
                     {students.map((s) => (
-                      <tr key={s.id} className="border-t border-[#F1F4FD] hover:bg-[#FAFBFE] transition">
-                        <td className="py-3 px-5">
-                          <div className="flex items-center gap-2.5">
-                            <span className="w-8 h-8 rounded-xl bg-[#EEF0FF] text-[#4338CA] flex items-center justify-center text-[11px] font-extrabold">
+                      <tr key={s.id} className="hover:bg-slate-50/80 transition">
+                        <td className="py-4 px-6">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="w-9 h-9 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center text-xs font-extrabold shadow-xs shrink-0">
                               {String(s.name).slice(0, 2)}
                             </span>
-                            <span className="font-bold t-small text-[#172554]">{s.name}</span>
+                            <span className="font-bold text-[#0F172A] text-sm truncate">{s.name}</span>
                           </div>
                         </td>
-                        <td className="py-3 px-3 t-small text-[#64748B]">{s.count}</td>
-                        <td className="py-3 px-3">
+                        <td className="py-4 px-4 font-medium text-slate-600">{s.count}</td>
+                        <td className="py-4 px-4">
                           <span
-                            className="inline-block rounded-lg px-2 py-0.5 text-xs font-extrabold"
+                            className="inline-block rounded-xl px-3 py-1 text-xs font-extrabold shadow-2xs"
                             style={{
                               background: s.avg >= 85 ? '#ECFDF5' : s.avg >= 60 ? '#FFFBEB' : '#FEF2F2',
                               color: s.avg >= 85 ? '#047857' : s.avg >= 60 ? '#B45309' : '#B91C1C',
                             }}
                           >
-                            {s.avg}
+                            {s.avg}%
                           </span>
                         </td>
-                        <td className="py-3 px-3 t-small text-[#64748B]">{s.best}</td>
-                        <td className="py-3 px-3 t-small text-[#64748B]">{s.pending || '—'}</td>
-                        <td className="py-3 px-3 text-[11px] text-[#94A3B8]">{shortDate(s.last)}</td>
-                        <td className="py-3 px-5 text-left">
-                          <Link to={`/teacher/students/${s.id}`} className="inline-flex items-center gap-1 text-[11px] font-bold text-[#4338CA]">
-                            التفاصيل <ChevronLeft size={13} />
+                        <td className="py-4 px-4 font-bold text-slate-700">{s.best}%</td>
+                        <td className="py-4 px-4 font-medium text-slate-600">{s.pending || '—'}</td>
+                        <td className="py-4 px-4 text-slate-400 whitespace-nowrap">{shortDate(s.last)}</td>
+                        <td className="py-4 px-6 text-left whitespace-nowrap">
+                          <Link
+                            to={`/teacher/students/${s.id}`}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 text-xs font-bold hover:bg-indigo-100 transition shadow-2xs"
+                          >
+                            الملف الشخصي <ChevronLeft size={14} />
                           </Link>
                         </td>
                       </tr>
@@ -282,38 +357,23 @@ export default function TeacherDashboard() {
                   </tbody>
                 </table>
               </div>
-
-              <div className="md:hidden divide-y divide-[#F1F4FD]">
-                {students.map((s) => (
-                  <Link key={s.id} to={`/teacher/students/${s.id}`} className="flex items-center gap-3 p-4">
-                    <span className="w-9 h-9 rounded-xl bg-[#EEF0FF] text-[#4338CA] flex items-center justify-center text-[11px] font-extrabold shrink-0">
-                      {String(s.name).slice(0, 2)}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="font-bold t-small text-[#172554] truncate">{s.name}</p>
-                      <p className="text-[11px] text-[#64748B]">{s.count} محاولة · متوسط {s.avg}</p>
-                    </div>
-                    {s.pending > 0 && <span className="text-[10px] font-bold text-[#B45309] bg-[#FFFBEB] rounded-full px-2 py-0.5">{s.pending}</span>}
-                    <ChevronLeft size={16} className="text-[#94A3B8]" />
-                  </Link>
-                ))}
-              </div>
             </section>
 
+            {/* طلاب يحتاجون دعماً */}
             {needsHelp.length > 0 && (
-              <section className="mt-4 anim-up rounded-3xl bg-[#FFF7ED] border border-[#FDE68A] p-5">
-                <h2 className="font-display t-sub text-[#78350F] flex items-center gap-2">
-                  <AlertCircle size={16} /> طلاب يحتاجون دعماً
+              <section className="mt-6 rounded-3xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/80 p-5 sm:p-6 shadow-xs">
+                <h2 className="font-display font-bold text-sm sm:text-base text-amber-900 flex items-center gap-2">
+                  <AlertCircle size={18} className="text-amber-600 shrink-0" /> طلاب يحتاجون إلى متابعة ودعم خاص
                 </h2>
-                <p className="text-[11px] text-[#92400E] mt-1">متوسط دقتهم أقل من ٧٠ — يُنصح بمتابعة فردية.</p>
-                <div className="mt-3 flex flex-wrap gap-2">
+                <p className="text-xs text-amber-800/80 mt-1">متوسط دقتهم أقل من ٧٠٪ — يُنصح بإسناد نصوص تناسب مستواهم وتقديم دعم فردي.</p>
+                <div className="mt-4 flex flex-wrap gap-3">
                   {needsHelp.map((s) => (
                     <Link
                       key={s.id}
                       to={`/teacher/students/${s.id}`}
-                      className="inline-flex items-center gap-2 rounded-full bg-white border border-[#FDE68A] px-3 py-1.5 text-[11px] font-bold text-[#92400E]"
+                      className="inline-flex items-center gap-2.5 rounded-2xl bg-white border border-amber-200 px-4 py-2.5 text-xs font-bold text-amber-900 shadow-xs hover:border-amber-400 transition"
                     >
-                      <Sparkles size={12} /> {s.name} · {s.avg}
+                      <Sparkles size={14} className="text-amber-600" /> {s.name} · دقة {s.avg}%
                     </Link>
                   ))}
                 </div>
@@ -321,10 +381,6 @@ export default function TeacherDashboard() {
             )}
           </>
         )}
-
-        <p className="mt-6 text-[11px] text-[#94A3B8] text-center leading-relaxed">
-          كل محاولة يراها الطالب صاحبها ومعلم الفصل فقط. مراجعة المعلم واعتماده يُحدثان حالة التقرير عند الطالب.
-        </p>
       </div>
     </div>
   )

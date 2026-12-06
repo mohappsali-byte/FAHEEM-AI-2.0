@@ -7,7 +7,7 @@ export const CLASS_GROUP = 'key:faheem-class'
 
 export function currentStudent() {
   const user = auth.getCurrentUser()
-  if (!user) return null
+  if (!user || user.kind !== 'student' || auth.isAppOwner()) return null
   const name =
     user.displayName ||
     (user.email ? String(user.email).split('@')[0] : '') ||
@@ -15,40 +15,87 @@ export function currentStudent() {
   return { id: user.id, name }
 }
 
-export async function saveAttempt({ text, level, evaluation, transcript, mode = 'test', stats = null }) {
+export async function saveAttempt({
+  id = undefined,
+  upsert = false,
+  text,
+  level,
+  evaluation,
+  transcript,
+  mode = 'test',
+  stats = null,
+  audioUrl = null,
+  assignmentId = null,
+}) {
   const student = currentStudent()
-  if (!student) return null
+  if (!student) {
+    const cur = auth.getCurrentUser()
+    if (cur && (cur.kind === 'teacher' || auth.isAppOwner())) {
+      const err = new Error('وضع معاينة المعلم للقراءة فقط ولا يحفظ محاولات طالب.')
+      err.code = 'TEACHER_PREVIEW'
+      err.status = 403
+      throw err
+    }
+    return null
+  }
 
-  return db.insertShared(
-    'attempts',
-    {
-      studentId: student.id,
-      studentName: student.name,
-      textId: text.id,
-      title: text.title,
-      target: text.text,
-      topic: text.topic || '',
-      level: level.id,
-      levelName: level.name,
-      unitId: level.id,
-      unitName: level.name,
-      difficulty: level.name,
-      words: text.words || 0,
-      mode,
-      stats,
-      transcript: String(transcript || ''),
-      score: evaluation.score,
-      verdict: evaluation.verdict,
-      letters: evaluation.letters,
-      notes: evaluation.notes,
-      tip: evaluation.tip,
-      source: evaluation.source,
-      status: 'draft',
-      at: new Date().toISOString(),
+  const cleanAssignmentId =
+    typeof assignmentId === 'string' && assignmentId.trim() ? assignmentId.trim() : null
+
+  const payload = {
+    studentId: student.id,
+    studentName: student.name,
+    textId: text.id,
+    title: text.title,
+    target: text.text,
+    topic: text.topic || '',
+    level: level.id,
+    levelName: level.name,
+    unitId: level.id,
+    unitName: level.name,
+    difficulty: level.name,
+    words: text.words || 0,
+    mode,
+    stats,
+    transcript: String(transcript || ''),
+    score: evaluation.score ?? null,
+    verdict: evaluation.verdict || (evaluation.score === null ? 'تعذر التقييم الآلي، بانتظار مراجعة المعلم' : '—'),
+    letters: evaluation.letters,
+    notes: evaluation.notes,
+    tip: evaluation.tip,
+    source: evaluation.source,
+    audioUrl: audioUrl || null,
+    assignmentId: cleanAssignmentId,
+    aiEvaluation: {
+      wordAccuracy: evaluation.wordAccuracy ?? null,
+      wcpm: evaluation.wcpm ?? null,
+      durationSec: evaluation.durationSec ?? null,
+      hasTranscript: evaluation.hasTranscript ?? !!String(transcript || '').trim(),
+      transcriptSource: evaluation.transcriptSource || null,
+      audioAnalyzed: Boolean(evaluation.audioAnalyzed),
+      subScores: evaluation.subScores || null,
+      tashkeelVerification: evaluation.tashkeelVerification || null,
+      scoreBreakdown: evaluation.scoreBreakdown || null,
+      acousticMetrics: evaluation.acousticMetrics || null,
+      timelineErrors: Array.isArray(evaluation.timelineErrors) ? evaluation.timelineErrors.slice(0, 40) : [],
+      phoneticConfusions: Array.isArray(evaluation.phoneticConfusions) ? evaluation.phoneticConfusions.slice(0, 20) : [],
+      maddIssues: Array.isArray(evaluation.maddIssues) ? evaluation.maddIssues.slice(0, 20) : [],
+      ops: Array.isArray(evaluation.ops) ? evaluation.ops.slice(0, 120) : null,
+      counts: evaluation.counts || stats || null,
+      remedialExercises: Array.isArray(evaluation.remedialExercises) ? evaluation.remedialExercises : [],
+      limitations: evaluation.limitations || null,
+      privacyMode: evaluation.privacyMode || 'minors-local-only',
+      formula: evaluation.formula || null,
     },
-    undefined,
-    { groupId: CLASS_GROUP, visibleTo: 'creator-and-admin' }
-  )
+    status: 'draft',
+    at: new Date().toISOString(),
+  }
+
+  const opts = { groupId: CLASS_GROUP, visibleTo: 'creator-and-admin' }
+  if (upsert && id) {
+    return db.upsertShared('attempts', payload, id, opts)
+  }
+  return db.insertShared('attempts', payload, id, opts)
 }
 
 export async function reviewAttempt(id, patch) {
@@ -60,13 +107,17 @@ export async function reviewAttempt(id, patch) {
 
 export function avgOf(list, field = 'score') {
   if (!Array.isArray(list) || !list.length) return 0
-  const total = list.reduce((sum, row) => sum + (Number(row[field]) || 0), 0)
-  return Math.round(total / list.length)
+  const valid = list.filter((row) => row && row[field] !== null && row[field] !== undefined && Number.isFinite(Number(row[field])))
+  if (!valid.length) return 0
+  const total = valid.reduce((sum, row) => sum + Number(row[field]), 0)
+  return Math.round(total / valid.length)
 }
 
 export function bestOf(list, field = 'score') {
   if (!Array.isArray(list) || !list.length) return 0
-  return Math.max(...list.map((row) => Number(row[field]) || 0))
+  const valid = list.filter((row) => row && row[field] !== null && row[field] !== undefined && Number.isFinite(Number(row[field])))
+  if (!valid.length) return 0
+  return Math.max(...valid.map((row) => Number(row[field])))
 }
 
 /** خريطة: textId → أفضل درجة محققة */
@@ -74,9 +125,10 @@ export function bestByText(attempts = []) {
   const map = new Map()
   for (const a of attempts || []) {
     const id = a.textId
-    if (!id) continue
+    if (!id || a.score === null || a.score === undefined || !Number.isFinite(Number(a.score))) continue
+    const sc = Number(a.score)
     const prev = map.get(id)
-    if (prev == null || (Number(a.score) || 0) > prev) map.set(id, Number(a.score) || 0)
+    if (prev == null || sc > prev) map.set(id, sc)
   }
   return map
 }
@@ -86,17 +138,26 @@ export function statsByLevel(attempts = []) {
   const map = {}
   for (const a of attempts || []) {
     const key = a.level || 'easy'
-    if (!map[key]) map[key] = { count: 0, sum: 0, best: 0, texts: new Set() }
+    if (!map[key]) map[key] = { count: 0, ratedCount: 0, sum: 0, best: 0, texts: new Set() }
     const row = map[key]
-    const score = Number(a.score) || 0
     row.count += 1
-    row.sum += score
-    row.best = Math.max(row.best, score)
+    if (a.score !== null && a.score !== undefined && Number.isFinite(Number(a.score))) {
+      const score = Number(a.score)
+      row.ratedCount += 1
+      row.sum += score
+      row.best = Math.max(row.best, score)
+    }
     if (a.textId) row.texts.add(a.textId)
   }
   const out = {}
   for (const [k, v] of Object.entries(map)) {
-    out[k] = { count: v.count, avg: Math.round(v.sum / v.count), best: v.best, texts: v.texts.size }
+    out[k] = {
+      count: v.count,
+      ratedCount: v.ratedCount,
+      avg: v.ratedCount > 0 ? Math.round(v.sum / v.ratedCount) : 0,
+      best: v.best,
+      texts: v.texts.size,
+    }
   }
   return out
 }

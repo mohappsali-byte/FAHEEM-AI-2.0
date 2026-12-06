@@ -4,13 +4,18 @@ import {
   Send, ShieldCheck, X, ListChecks,
 } from 'lucide-react'
 import { GRADES, requestJoinClass, joinClass, cancelRequest } from '../students'
+import { toUserErrorMessage } from '../lib/_errors'
 
 /**
- * بطاقة الانضمام إلى فصل المعلم.
- * المسار الأساسي: الطالب يدخل بحسابه الشخصي، يرسل طلبه، ثم يتحقق المعلم
- * ويرسل له الرمز. والمسار البديل: لديه رمز جاهز فيدخله مباشرة.
+ * بطاقة الانضمام إلى فصل المعلم بواجهة مبسطة ومريحة للأطفال.
  */
-export default function JoinClassCard({ enrollment, user, defaultName = '', onDone }) {
+export default function JoinClassCard({
+  enrollment,
+  enrollmentLoading = false,
+  isTeacherPreview = false,
+  defaultName = '',
+  onDone,
+}) {
   const [tab, setTab] = useState('request')
   const [name, setName] = useState(enrollment?.studentName || defaultName || '')
   const [grade, setGrade] = useState(enrollment?.studentGrade || GRADES[0])
@@ -18,22 +23,45 @@ export default function JoinClassCard({ enrollment, user, defaultName = '', onDo
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState('')
   const [msg, setMsg] = useState(null)
+  const [justSubmitted, setJustSubmitted] = useState(null)
+
+  const activeEnrollment = enrollment || justSubmitted
+
+  if (isTeacherPreview) {
+    return (
+      <section className="student-card rounded-3xl p-5 flex items-start gap-3">
+        <span className="w-11 h-11 rounded-2xl bg-[#EEF0FF] text-[#635BFF] flex items-center justify-center shrink-0">
+          <ShieldCheck size={20} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="font-display text-base font-extrabold text-[#1E293B]">معاينة واجهة الطالب</p>
+          <p className="text-xs sm:text-sm text-[#475569] mt-0.5 leading-relaxed">
+            أنت تتصفح بحساب المعلم. لإرسال طلب انضمام إلى الفصل، سجّل الدخول بحساب طالب.
+          </p>
+        </div>
+      </section>
+    )
+  }
 
   async function sendRequest(event) {
     event.preventDefault()
-    if (busy) return
+    if (busy || enrollmentLoading) return
     if (!name.trim()) {
-      setMsg({ kind: 'err', text: 'اكتب اسمك كما هو في الصف.' })
+      setMsg({ kind: 'err', text: 'اكتب اسمك الكامل كما يعرفك معلمك.' })
       return
     }
     setBusy('request')
     setMsg(null)
     try {
-      await requestJoinClass({ name, grade, phone })
-      setMsg({ kind: 'ok', text: 'وصل طلبك إلى معلمك ✓ سيُرسل لك الرمز بعد التحقق.' })
-      onDone?.()
+      const saved = await requestJoinClass({ name, grade, phone })
+      setJustSubmitted(saved)
+      setMsg({ kind: 'ok', text: 'تم إرسال طلبك إلى معلمك وحفظه بنجاح ✓' })
+      await onDone?.()
     } catch (err) {
-      setMsg({ kind: 'err', text: err?.say || err?.message || 'تعذّر إرسال الطلب. حاول مرة أخرى.' })
+      if (err?.code === 'ALREADY_REQUESTED' || err?.code === 'ALREADY_LINKED') {
+        await onDone?.()
+      }
+      setMsg({ kind: 'err', text: toUserErrorMessage(err, 'تعذّر إرسال الطلب الآن. تحقّق من الاتصال وحاول مرة أخرى.') })
     } finally {
       setBusy('')
     }
@@ -41,228 +69,245 @@ export default function JoinClassCard({ enrollment, user, defaultName = '', onDo
 
   async function sendCode(event) {
     event.preventDefault()
-    if (busy) return
+    if (busy || enrollmentLoading) return
     setBusy('code')
     setMsg(null)
     try {
       const res = await joinClass(code)
       setCode('')
+      if (res.enrollment) setJustSubmitted(res.enrollment)
       setMsg(
         res.status === 'linked'
-          ? { kind: 'ok', text: 'تم الانضمام إلى فصل معلمك ✓' }
-          : { kind: 'info', text: 'أُرسل رمزك إلى معلمك للتحقق منه، وسيُفعّل بعد تأكيده.' }
+          ? { kind: 'ok', text: 'أهلاً بك! تم انضمامك إلى فصل معلمك ✓' }
+          : { kind: 'info', text: 'وصل رمزك إلى معلمك للتحقق منه وتفعيله.' }
       )
-      onDone?.()
+      await onDone?.()
     } catch (err) {
-      setMsg({ kind: 'err', text: err?.say || err?.message || 'تعذّر الانضمام. حاول مرة أخرى.' })
+      setMsg({ kind: 'err', text: toUserErrorMessage(err, 'تعذّر التحقق من الرمز. تأكد منه وحاول مرة أخرى.') })
     } finally {
       setBusy('')
     }
   }
 
   async function cancel() {
-    if (!enrollment?.id || busy) return
+    if (!activeEnrollment?.id || busy) return
     setBusy('cancel')
     try {
-      await cancelRequest(enrollment.id)
+      await cancelRequest(activeEnrollment.id)
+      setJustSubmitted(null)
       setMsg({ kind: 'info', text: 'أُلغي الطلب. يمكنك إرسال طلب جديد في أي وقت.' })
-      onDone?.()
-    } catch {
-      setMsg({ kind: 'err', text: 'تعذّر إلغاء الطلب. حاول مرة أخرى.' })
+      await onDone?.()
+    } catch (err) {
+      setMsg({ kind: 'err', text: toUserErrorMessage(err, 'تعذّر إلغاء الطلب. حاول مرة أخرى.') })
     } finally {
       setBusy('')
     }
   }
 
-  // منضمّ
-  if (enrollment?.status === 'linked') {
+  // منضم بالفعل
+  if (activeEnrollment?.status === 'linked') {
     return (
-      <section className="mt-4 anim-up rounded-3xl bg-[#ECFDF5] border border-[#A7F3D0] p-4 flex items-start gap-3">
-        <span className="w-10 h-10 rounded-xl bg-[#10B981] text-white flex items-center justify-center shrink-0">
-          <UserCheck size={18} />
+      <section className="anim-up rounded-3xl bg-[#ECFDF5] border-2 border-[#BBF7D0] p-5 flex items-start gap-4">
+        <span className="w-12 h-12 rounded-2xl bg-[#22C55E] text-white flex items-center justify-center shrink-0">
+          <UserCheck size={24} />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="font-display font-bold t-small text-[#047857]">أنت في فصل معلمك ✓</p>
-          <p className="text-[11px] text-[#047857]/80 mt-0.5 leading-relaxed">
-            تقاريرك تصل إلى معلمك ليراجعها ويعتمدها.
-            {enrollment.studentGrade ? ` · ${enrollment.studentGrade}` : ''}
+          <h2 className="font-display text-lg text-[#166534]">أنت في فصل معلمك الآن!</h2>
+          <p className="text-sm text-[#15803D] mt-1 leading-relaxed">
+            تصلك واجباتك المدرسية في صفحة «واجباتي»، وتصل قراءاتك الرسمية إلى معلمك مباشرة.
+            {activeEnrollment.studentGrade ? ` · ${activeEnrollment.studentGrade}` : ''}
           </p>
         </div>
       </section>
     )
   }
 
-  // طلب بانتظار التحقق
-  if (enrollment?.status === 'requested') {
+  // طلب بانتظار موافقة المعلم
+  if (activeEnrollment?.status === 'requested') {
     return (
-      <section className="mt-4 anim-up rounded-3xl bg-[#FFFBEB] border border-[#FDE68A] p-4">
-        <div className="flex items-start gap-3">
-          <span className="w-10 h-10 rounded-xl bg-[#F59E0B] text-white flex items-center justify-center shrink-0">
-            <Clock size={18} />
+      <section className="anim-up rounded-3xl bg-[#FFFBEB] border-2 border-[#FDE68A] p-5">
+        <div className="flex items-start gap-4">
+          <span className="w-12 h-12 rounded-2xl bg-[#FBBF24] text-white flex items-center justify-center shrink-0">
+            <Clock size={24} />
           </span>
-          <div className="min-w-0 flex-1">
-            <p className="font-display font-bold t-small text-[#92400E]">طلبك وصل إلى معلمك</p>
-            <p className="text-[11px] text-[#92400E]/85 mt-1 leading-relaxed">
-              سيتحقق معلمك من اسمك، ثم يرسل لك رمز الانضمام. تُحفظ محاولاتك الآن باسم حسابك،
-              وستظهر في ملفك عند معلمك بعد التحقق.
+          <div className="min-w-0 flex-1 space-y-2">
+            <h2 className="font-display text-lg text-[#92400E]">طلبك وصل إلى معلمك بنجاح</h2>
+            <p className="text-sm text-[#78350F] leading-relaxed">
+              اسمك «{activeEnrollment.studentName}» ({activeEnrollment.studentGrade || GRADES[0]}) بانتظار موافقة المعلم وإرسال رمز التفعيل.
             </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              {enrollment.studentGrade && (
-                <span className="rounded-full bg-white border border-[#FDE68A] px-2 py-0.5 text-[10px] font-bold text-[#92400E]">
-                  {enrollment.studentGrade}
-                </span>
-              )}
-              <span className="rounded-full bg-white border border-[#FDE68A] px-2 py-0.5 text-[10px] font-bold text-[#92400E]">
-                {enrollment.studentName}
-              </span>
-              <button
-                type="button"
-                onClick={cancel}
-                disabled={!!busy}
-                className="tap-44 inline-flex items-center gap-1 rounded-full bg-white border border-[#FCA5A5] px-3 py-1 text-[10px] font-bold text-[#B91C1C] disabled:opacity-50"
-              >
-                {busy === 'cancel' ? <Loader2 size={11} className="soft-spin" /> : <X size={11} />} إلغاء الطلب
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={cancel}
+              disabled={!!busy}
+              className="tap-44 inline-flex items-center gap-1.5 rounded-2xl bg-white border border-[#FCA5A5] px-4 py-2 text-xs font-bold text-[#DC2626] disabled:opacity-50"
+            >
+              {busy === 'cancel' ? <Loader2 size={14} className="soft-spin" /> : <X size={14} />}
+              إلغاء الطلب
+            </button>
           </div>
         </div>
       </section>
     )
   }
 
-  // لديه رمز لكنه لم يُتحقق منه آلياً
-  if (enrollment?.status === 'pending') {
+  // رمز بانتظار التأكيد
+  if (activeEnrollment?.status === 'pending') {
     return (
-      <section className="mt-4 anim-up rounded-3xl bg-[#FFFBEB] border border-[#FDE68A] p-4 flex items-start gap-3">
-        <span className="w-10 h-10 rounded-xl bg-[#F59E0B] text-white flex items-center justify-center shrink-0">
-          <ShieldCheck size={18} />
+      <section className="anim-up rounded-3xl bg-[#FFFBEB] border-2 border-[#FDE68A] p-5 flex items-start gap-4">
+        <span className="w-12 h-12 rounded-2xl bg-[#FBBF24] text-white flex items-center justify-center shrink-0">
+          <ShieldCheck size={24} />
         </span>
-        <div className="min-w-0 flex-1">
-          <p className="font-display font-bold t-small text-[#92400E]">رمزك بانتظار تأكيد معلمك</p>
-          <p className="text-[11px] text-[#92400E]/85 mt-1 leading-relaxed">
-            وصل الرمز الذي أدخلته إلى معلمك ليعتمده. إن كان الرمز غير صحيح فسيطلب منك معلمك الرمز الصحيح.
+        <div className="min-w-0 flex-1 space-y-2">
+          <h2 className="font-display text-lg text-[#92400E]">رمزك بانتظار تأكيد معلمك</h2>
+          <p className="text-sm text-[#78350F] leading-relaxed">
+            أرسلنا الرمز الذي كتبته إلى معلمك ليعتمده وتبدأ واجباتك بالظهور.
           </p>
           <button
             type="button"
             onClick={cancel}
             disabled={!!busy}
-            className="tap-44 mt-2 inline-flex items-center gap-1 rounded-full bg-white border border-[#FCA5A5] px-3 py-1 text-[10px] font-bold text-[#B91C1C] disabled:opacity-50"
+            className="tap-44 inline-flex items-center gap-1.5 rounded-2xl bg-white border border-[#FCA5A5] px-4 py-2 text-xs font-bold text-[#DC2626] disabled:opacity-50"
           >
-            {busy === 'cancel' ? <Loader2 size={11} className="soft-spin" /> : <X size={11} />} إلغاء والمحاولة برمز آخر
+            {busy === 'cancel' ? <Loader2 size={14} className="soft-spin" /> : <X size={14} />}
+            إلغاء والمحاولة برمز آخر
           </button>
         </div>
       </section>
     )
   }
 
-  // لا انضمام بعد
+  // لم ينضم بعد
   return (
-    <section className="mt-4 anim-up rounded-3xl bg-white border border-[#E9EDF9] p-4 md:p-5 shadow-soft">
-      <div className="flex items-start gap-3">
-        <span className="w-10 h-10 rounded-xl bg-[#EEF0FF] text-[#4338CA] flex items-center justify-center shrink-0">
-          <KeyRound size={18} />
+    <section className="anim-up student-card rounded-3xl p-5 md:p-6">
+      <div className="flex items-start gap-3.5 mb-4">
+        <span className="w-12 h-12 rounded-2xl bg-[#EEF0FF] text-[#635BFF] flex items-center justify-center shrink-0">
+          <KeyRound size={22} />
         </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="font-display t-section text-[#172554]">انضم إلى فصل معلمك</h2>
-          <p className="text-[11px] text-[#64748B] mt-1 leading-relaxed">
-            أرسل طلباً باسمك، فيتحقق منه معلمك ويرسل لك رمز الانضمام. أو أدخل الرمز إن كان بحوزتك.
+        <div className="min-w-0">
+          <h2 className="font-display text-xl text-[#1E293B]">اطلب الانضمام أو أدخل رمز الفصل</h2>
+          <p className="text-xs sm:text-sm text-[#475569] mt-0.5">
+            أرسل اسمك وصفك إلى معلمك، أو اكتب رمز الانضمام إذا كان معك.
           </p>
-
-          <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#F5F7FF] p-1 max-w-sm">
-            <button
-              type="button"
-              onClick={() => { setTab('request'); setMsg(null) }}
-              className={`rounded-xl py-2 text-[12px] font-bold transition ${tab === 'request' ? 'bg-white text-[#4338CA] shadow-soft' : 'text-[#64748B]'}`}
-            >
-              أرسل طلب انضمام
-            </button>
-            <button
-              type="button"
-              onClick={() => { setTab('code'); setMsg(null) }}
-              className={`rounded-xl py-2 text-[12px] font-bold transition ${tab === 'code' ? 'bg-white text-[#4338CA] shadow-soft' : 'text-[#64748B]'}`}
-            >
-              لدي رمز
-            </button>
-          </div>
-
-          {tab === 'request' ? (
-            <form onSubmit={sendRequest} className="mt-3 space-y-2.5">
-              <label className="block">
-                <span className="text-[11px] font-bold text-[#475569]">اسمك كما هو في الصف</span>
-                <input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="مثال: أحمد محمود"
-                  className="mt-1 w-full rounded-xl border border-[#E2E7F6] bg-[#FAFBFE] px-3 py-2.5 text-[13px] text-[#172554] outline-none focus:border-primary/50 select-text [-webkit-touch-callout:default]"
-                />
-              </label>
-
-              <div className="grid sm:grid-cols-2 gap-2.5">
-                <label className="block">
-                  <span className="text-[11px] font-bold text-[#475569]">الصف الدراسي</span>
-                  <select
-                    value={grade}
-                    onChange={(e) => setGrade(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[#E2E7F6] bg-[#FAFBFE] px-3 py-2.5 text-[13px] text-[#172554] outline-none focus:border-primary/50"
-                  >
-                    {GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="text-[11px] font-bold text-[#475569]">
-                    رقم واتساب <span className="font-normal text-[#94A3B8]">(اختياري)</span>
-                  </span>
-                  <input
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="مثال: 966501234567"
-                    dir="ltr"
-                    inputMode="tel"
-                    className="mt-1 w-full rounded-xl border border-[#E2E7F6] bg-[#FAFBFE] px-3 py-2.5 text-[13px] text-[#172554] outline-none focus:border-primary/50 select-text [-webkit-touch-callout:default]"
-                  />
-                  <span className="text-[10px] text-[#94A3B8]">مع رمز الدولة — ليصلك الرمز على واتساب.</span>
-                </label>
-              </div>
-
-              <button
-                type="submit"
-                disabled={!!busy}
-                className="tap-44 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-primary text-white px-4 py-3 t-small font-bold disabled:opacity-50"
-              >
-                {busy === 'request' ? <Loader2 size={15} className="soft-spin" /> : <Send size={15} />} أرسل الطلب إلى معلمي
-              </button>
-              <p className="text-[10px] text-[#94A3B8] inline-flex items-center gap-1.5">
-                <ListChecks size={11} /> لا يظهر اسمك لبقية الطلاب — يراه معلمك وحده.
-              </p>
-            </form>
-          ) : (
-            <form onSubmit={sendCode} className="mt-3 flex flex-wrap items-center gap-2">
-              <input
-                value={code}
-                onChange={(e) => setCode(e.target.value.toUpperCase())}
-                placeholder="رمز الانضمام"
-                dir="ltr"
-                autoComplete="off"
-                className="w-40 rounded-xl border border-[#E2E7F6] bg-[#FAFBFE] px-3 py-2.5 text-center font-mono text-sm font-bold tracking-[0.2em] text-[#172554] outline-none focus:border-primary/50 select-text [-webkit-touch-callout:default]"
-              />
-              <button
-                type="submit"
-                disabled={busy === 'code' || code.trim().length < 6}
-                className="tap-44 inline-flex items-center gap-2 rounded-xl bg-primary text-white px-4 py-2.5 t-small font-bold disabled:opacity-45"
-              >
-                {busy === 'code' ? <Loader2 size={15} className="soft-spin" /> : <UserCheck size={15} />} انضم
-              </button>
-            </form>
-          )}
-
-          {msg && (
-            <p className={`mt-2 text-[11px] font-bold flex items-center gap-1.5 ${msg.kind === 'ok' ? 'text-[#047857]' : msg.kind === 'info' ? 'text-[#B45309]' : 'text-[#B91C1C]'}`}>
-              {msg.kind === 'err' ? <AlertCircle size={12} /> : <CheckCircle2 size={12} />} {msg.text}
-            </p>
-          )}
         </div>
       </div>
+
+      <div className="grid grid-cols-2 gap-2 rounded-2xl bg-[#F8F7FF] p-1.5 border border-[#E6E3FF] max-w-md mb-4">
+        <button
+          type="button"
+          onClick={() => { setTab('request'); setMsg(null) }}
+          className={`tap-44 rounded-xl py-2.5 text-xs sm:text-sm font-bold transition ${
+            tab === 'request' ? 'student-btn-primary text-white' : 'text-[#475569]'
+          }`}
+        >
+          أرسل طلب انضمام
+        </button>
+        <button
+          type="button"
+          onClick={() => { setTab('code'); setMsg(null) }}
+          className={`tap-44 rounded-xl py-2.5 text-xs sm:text-sm font-bold transition ${
+            tab === 'code' ? 'student-btn-primary text-white' : 'text-[#475569]'
+          }`}
+        >
+          لديّ رمز انضمام
+        </button>
+      </div>
+
+      {tab === 'request' ? (
+        <form onSubmit={sendRequest} className="space-y-4">
+          <label className="block">
+            <span className="text-sm font-bold text-[#1E293B]">اسمك الكامل</span>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="مثال: أحمد محمد"
+              className="mt-1.5 w-full rounded-2xl border-2 border-[#E6E3FF] bg-[#F8F7FF] px-4 py-3 text-sm text-[#1E293B] outline-none focus:border-[#635BFF] focus:bg-white select-text [-webkit-touch-callout:default]"
+            />
+          </label>
+
+          <div>
+            <span className="text-sm font-bold text-[#1E293B] block mb-2">اختر صفك الدراسي</span>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {GRADES.map((g) => {
+                const active = grade === g
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setGrade(g)}
+                    className={`tap-44 rounded-2xl border-2 px-3 py-2.5 text-xs sm:text-sm font-bold transition ${
+                      active
+                        ? 'border-[#635BFF] bg-[#EEF0FF] text-[#4338E8]'
+                        : 'border-[#E6E3FF] bg-white text-[#475569] hover:border-[#635BFF]/50'
+                    }`}
+                  >
+                    {g}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <label className="block">
+            <span className="text-sm font-bold text-[#1E293B]">
+              رقم واتساب ولي الأمر <span className="font-normal text-xs text-[#64748B]">(اختياري)</span>
+            </span>
+            <input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="مثال: 966501234567"
+              dir="ltr"
+              inputMode="tel"
+              className="mt-1.5 w-full rounded-2xl border-2 border-[#E6E3FF] bg-[#F8F7FF] px-4 py-3 text-sm text-[#1E293B] outline-none focus:border-[#635BFF] focus:bg-white select-text [-webkit-touch-callout:default]"
+            />
+          </label>
+
+          <button
+            type="submit"
+            disabled={!!busy || enrollmentLoading}
+            className="tap-44 w-full inline-flex items-center justify-center gap-2 rounded-2xl student-btn-primary px-5 py-3.5 text-sm sm:text-base font-bold disabled:opacity-50"
+          >
+            {busy === 'request' || enrollmentLoading ? <Loader2 size={18} className="soft-spin" /> : <Send size={18} />}
+            {enrollmentLoading ? 'جارٍ التحقق…' : 'أرسل الطلب إلى معلمي'}
+          </button>
+
+          <p className="text-xs text-[#64748B] inline-flex items-center gap-1.5">
+            <ListChecks size={14} className="text-[#22C55E]" /> لا يظهر اسمك لبقية الطلاب — يراه معلمك وحده.
+          </p>
+        </form>
+      ) : (
+        <form onSubmit={sendCode} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <input
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            placeholder="أدخل رمز الفصل"
+            dir="ltr"
+            autoComplete="off"
+            className="sm:w-56 rounded-2xl border-2 border-[#E6E3FF] bg-[#F8F7FF] px-4 py-3 text-center font-mono text-base font-extrabold tracking-[0.2em] text-[#1E293B] outline-none focus:border-[#635BFF] focus:bg-white select-text [-webkit-touch-callout:default]"
+          />
+          <button
+            type="submit"
+            disabled={busy === 'code' || enrollmentLoading || code.trim().length < 6}
+            className="tap-44 inline-flex items-center justify-center gap-2 rounded-2xl student-btn-primary px-6 py-3 text-sm sm:text-base font-bold disabled:opacity-45"
+          >
+            {busy === 'code' ? <Loader2 size={18} className="soft-spin" /> : <UserCheck size={18} />} انضم الآن
+          </button>
+        </form>
+      )}
+
+      {msg && (
+        <div
+          className={`mt-4 rounded-2xl px-4 py-3 text-xs sm:text-sm font-bold flex items-center gap-2 ${
+            msg.kind === 'ok'
+              ? 'bg-[#ECFDF5] text-[#166534] border border-[#BBF7D0]'
+              : msg.kind === 'info'
+                ? 'bg-[#FFFBEB] text-[#92400E] border border-[#FDE68A]'
+                : 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]'
+          }`}
+        >
+          {msg.kind === 'err' ? <AlertCircle size={17} /> : <CheckCircle2 size={17} />}
+          <span>{msg.text}</span>
+        </div>
+      )}
     </section>
   )
 }

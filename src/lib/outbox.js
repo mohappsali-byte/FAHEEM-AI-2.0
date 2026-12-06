@@ -38,7 +38,7 @@ import { createOutbox } from './_outbox-core'
 // shim: the queue then only lives for the session, but the API keeps working.
 function pickStorage() {
   try {
-    const probe = '__whacka_outbox_probe'
+    const probe = '__faheem_outbox_probe'
     window.localStorage.setItem(probe, '1')
     window.localStorage.removeItem(probe)
     return window.localStorage
@@ -95,7 +95,7 @@ if (hasWindow) {
   // Another tab changed the queue — refresh subscribers (idempotent replay
   // makes a concurrent flush harmless; this is just UI freshness).
   window.addEventListener('storage', (e) => {
-    if (e.key === '__whacka_outbox_v1') outbox.refresh()
+    if (e.key === '__faheem_outbox_v1') outbox.refresh()
   })
   // Boot: give auth/token hydration a moment, then sync anything left over.
   setTimeout(() => {
